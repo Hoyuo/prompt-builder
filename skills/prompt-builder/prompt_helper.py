@@ -394,6 +394,19 @@ def _listing(d):
         return {}
 
 
+def _disk_path(root, rel):
+    """rel(조합형으로 쓴 경로)이 가리키는 디스크의 실제 경로. 없으면 None.
+    리눅스는 이름을 바이트 그대로 견주므로, 디스크에 풀어 쓴(NFD) 한글 이름은 Path.exists()로 찾지 못한다.
+    구간마다 폴더 목록과 조합형으로 맞춰 본다(대소문자는 그대로 가린다)"""
+    cur, found = Path(root), False
+    for seg in [s for s in unicodedata.normalize("NFC", rel).split("/") if s not in ("", ".")]:
+        names = _listing(cur)
+        if seg == ".." or seg not in names:
+            return None
+        cur, found = cur / names[seg], True
+    return cur if found else None
+
+
 def real_case(root, rel):
     """rel의 구간마다 실제 폴더 목록과 맞춰 본 경로. 대소문자만 다르면 실제 표기로 돌려주고, 없으면 None.
     macOS처럼 대소문자를 가리지 않는 파일 시스템에서도 틀린 표기를 알아보려는 것이다"""
@@ -550,6 +563,10 @@ def check_paths(text, root):
                 continue
             if cand.startswith("/") or ".." in Path(cand).parts:
                 continue                      # 저장소 밖 경로는 다루지 않는다
+            on_disk = _disk_path(root, cand)  # 디스크의 이름이 풀어 쓴 한글이어도 같은 경로다 (리눅스)
+            if on_disk is not None and _inside(root, on_disk):
+                results.append({"mention": cand, "exists": True, "found": [cand]})
+                continue
             name = Path(cand).name
             found = _walk_find(root, name) or _walk_find(root, name, ignore_case=True)
             if "/" in cand:                   # 경로로 썼다면 끝부분이 맞는 것만

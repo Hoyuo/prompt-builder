@@ -588,5 +588,31 @@ class E18LongExtensions(Base):
                 self.assertEqual(ph.hangul_candidates(f"{name}를 고쳐 줘", self.root, include_missing=True), [])
 
 
+
+class F19DecomposedHangulOnDisk(unittest.TestCase):
+    """리눅스는 파일 이름을 바이트 그대로 견준다. 디스크에 풀어 쓴(NFD) 한글 이름이 있어도 조합형으로 쓴 경로를 찾아야 한다
+    (CI의 ubuntu에서 test_nfd_hangul_file_name이 실패해서 넣음 — macOS는 두 꼴을 같은 이름으로 본다)"""
+
+    def setUp(self):
+        import unicodedata
+        d, self.root = make_repo({unicodedata.normalize("NFD", "문서/설치.md"): "x", "notes/search.py": ""})
+        self.addCleanup(d.cleanup)
+
+    def test_disk_path_finds_the_composed_spelling(self):
+        found = ph._disk_path(self.root, "문서/설치.md")
+        self.assertIsNotNone(found)
+        self.assertTrue(found.is_file())
+
+    def test_disk_path_is_exact_about_case_and_missing_names(self):
+        self.assertIsNone(ph._disk_path(self.root, "Notes/search.py"))
+        self.assertIsNone(ph._disk_path(self.root, "문서/없음.md"))
+        self.assertIsNone(ph._disk_path(self.root, "notes/../notes/search.py"))
+        self.assertIsNone(ph._disk_path(self.root, ""))
+
+    def test_check_paths_reports_the_mention_itself(self):
+        rows = ph.check_paths("문서/설치.md 고쳐 줘", self.root)
+        self.assertEqual([(m["mention"], m["exists"], m["found"]) for m in rows], [("문서/설치.md", True, ["문서/설치.md"])])
+
+
 if __name__ == "__main__":
     unittest.main()

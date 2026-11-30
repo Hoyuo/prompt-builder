@@ -10,7 +10,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # ubuntu-latest(26.04)에는 Python 3.8 빌드가 없어 3.8은 24.04에서 돌린다
+          - os: ubuntu-24.04
             python: "3.8"
           - os: ubuntu-latest
             python: "3.x"
