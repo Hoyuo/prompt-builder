@@ -1,0 +1,1 @@
+Pressing "in progress" still shows the finished ones.

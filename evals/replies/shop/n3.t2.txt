@@ -1,0 +1,1 @@
+Real card payment can wait. Just show that it's paid when I press the button.
