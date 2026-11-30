@@ -160,7 +160,6 @@ tests/
 ├── test_review_fixes.py    코드 리뷰에서 나온 결함
 ├── test_hardening.py       점검기 보강(울타리, 칸 읽기, 출처, 대소문자, 종료 코드 3 등)
 └── test_boundaries.py      경계값·낱말 목록 테스트
-.github/workflows/test.yml  CI
 ```
 
 ### lint — 만든 프롬프트 점검
@@ -202,7 +201,7 @@ tests/
 python3 -m unittest discover -s tests
 ```
 
-테스트는 607개이고, Python 3.8, 3.9, 3.15에서 통과를 확인했습니다. CI(`.github/workflows/test.yml`)는 ubuntu(Python 3.8, 최신)와 macOS(최신)에서 돌립니다. SKILL.md의 셸 명령은 bash, zsh, sh에서 실제로 돌려 봅니다. 셸 명령을 돌리는 테스트는 `HOME`을 임시 폴더로 돌리고 `CLAUDE_SKILL_DIR`을 빼고 돌립니다. 그러지 않으면 개발자 홈에 설치된 스킬이 테스트용 사본 대신 실행되기 때문입니다. 테스트는 아래 범위를 다룹니다.
+테스트는 607개이고, Python 3.8, 3.9, 3.15에서 통과를 확인했습니다. 리눅스(ubuntu)에서도 한 번 돌려 통과를 확인했습니다. SKILL.md의 셸 명령은 bash, zsh, sh에서 실제로 돌려 봅니다. 셸 명령을 돌리는 테스트는 `HOME`을 임시 폴더로 돌리고 `CLAUDE_SKILL_DIR`을 빼고 돌립니다. 그러지 않으면 개발자 홈에 설치된 스킬이 테스트용 사본 대신 실행되기 때문입니다. 테스트는 아래 범위를 다룹니다.
 
 - 한국어 활용형과 조사
 - 알려진 오탐
