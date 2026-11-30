@@ -49,9 +49,10 @@ $ARGUMENTS
 
 ```bash
 cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" && \
-H=$(find . -maxdepth 4 -name node_modules -prune -o -type f -path '*/skills/prompt-builder/prompt_helper.py' -print -quit 2>/dev/null); \
-[ -n "$H" ] || H=$(find "$HOME"/.[a-zA-Z]* -maxdepth 4 \( -name .cache -o -name node_modules -o -name .git -o -name .npm -o -name .gradle -o -name .m2 -o -name .cargo -o -name .rustup \) -prune -o -type f -path '*/skills/prompt-builder/prompt_helper.py' -print -quit 2>/dev/null); \
-if [ -n "$H" ]; then python3 "$H" scan --text; else echo "prompt_helper.py 없음 — 1단계 건너뜀 (찾은 위치: $(pwd))"; fi <<'PROMPT_BUILDER_EOF'
+H="${CLAUDE_SKILL_DIR}/prompt_helper.py"; \
+[ -f "$H" ] || H=$( (setopt nonomatch; grep -ls '^SKILL_VERSION = 2[[:space:]]*$' "$HOME"/.[a-zA-Z]*/skills/prompt-builder/prompt_helper.py "$HOME"/.config/*/skills/prompt-builder/prompt_helper.py | head -1) 2>/dev/null ); \
+[ -f "$H" ] || H=$( (setopt nonomatch; grep -ls '^SKILL_VERSION = 2[[:space:]]*$' ./.[a-zA-Z]*/skills/prompt-builder/prompt_helper.py | head -1) 2>/dev/null ); \
+if [ -f "$H" ]; then PROMPT_BUILDER_SKILL_VERSION=2 python3 "$H" scan --text; else echo "prompt_helper.py 없음 — 1단계 건너뜀 (찾은 위치: $(pwd))"; fi <<'PROMPT_BUILDER_EOF'
 (요청 원문을 여기에 그대로)
 PROMPT_BUILDER_EOF
 ```
@@ -72,7 +73,7 @@ PROMPT_BUILDER_EOF
 | 경로 | "있음"이면 대상 후보. "저장소에서 못 찾음"은 경로가 아닐 수도 있으니 요청 맥락으로 판단한다 |
 | 검증 명령 후보 | `검증:` 후보. "(apps/web에서)"처럼 위치가 붙으면 그 폴더에서 실행하는 명령이다 |
 
-**"없음"이 나오면 먼저 "찾은 위치"가 작업할 저장소인지 본다.** 다른 폴더라면 작업할 저장소로 이동해서 다시 실행한다. 스크립트가 정말 없거나 실행이 실패하면 건너뛰고, 위 표의 항목(가리키는 말, 끝이 없는 표현, 새로 만드는 요청, 위험 작업, 서로 독립된 작업이 6개 이상인지)을 직접 점검한다.
+**"없음"이 나오면 먼저 "찾은 위치"가 작업할 저장소인지 본다.** 다른 폴더라면 작업할 저장소로 이동해서 다시 실행한다. 스크립트가 정말 없거나 실행이 실패하거나 단서를 뽑지 못했다는 줄(내부 오류·버전 불일치)이 나오면 건너뛰고, 위 표의 항목(가리키는 말, 끝이 없는 표현, 새로 만드는 요청, 위험 작업, 서로 독립된 작업이 6개 이상인지)을 직접 점검한다.
 
 ## 2단계 — 저장소에서 찾기 (읽기 전용, 짧게)
 
@@ -111,13 +112,14 @@ PROMPT_BUILDER_EOF
 - 사용자가 "모르겠다", "알아서 해 달라"고 답하면 같은 것을 다른 말로 다시 묻지 않는다. 범위를 넓혀도 된다는 뜻도 아니다. 저장소에서 찾은 후보 가운데 변경이 가장 작은 것 하나로 프롬프트를 만들고 그렇게 정했다고 `가정:`에 적는다. 나머지 후보는 5단계의 **넣지 않은 것**에 적어 사용자가 고르게 한다. 사용자도 저장소도 답하지 못하는 것(예: 어디에 올리는지)은 새로 정하지 말고, 실행하는 쪽이 먼저 알아내도록 프롬프트에 적는다.
 - 묻고 답을 받기를 두 차례 했는데도 정해지지 않으면 더 묻지 않고 위와 같이 한다.
 
-질문을 보여 주기 전에 아래 명령을 그대로 실행해 질문을 점검한다. 사용자에게 보낼 질문과 보기를 heredoc 안에 넣는다. 한 번만 실행한다. △가 나오면 읽어 보고 맞으면 질문을 고치고, 다시 실행하지는 않는다. 점검기가 없으면 건너뛴다.
+질문을 보여 주기 전에 아래 명령을 그대로 실행해 질문을 점검한다. 사용자에게 보낼 질문과 보기를 heredoc 안에 넣는다. 한 번만 실행한다. △가 나오면 읽어 보고 맞으면 질문을 고치고, 다시 실행하지는 않는다. 점검기가 없거나 점검하지 못했다는 줄(내부 오류·버전 불일치)이 나오면 건너뛴다.
 
 ```bash
 cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" && \
-L=$(find . -maxdepth 4 -name node_modules -prune -o -type f -path '*/skills/prompt-builder/prompt_lint.py' -print -quit 2>/dev/null); \
-[ -n "$L" ] || L=$(find "$HOME"/.[a-zA-Z]* -maxdepth 4 \( -name .cache -o -name node_modules -o -name .git -o -name .npm -o -name .gradle -o -name .m2 -o -name .cargo -o -name .rustup \) -prune -o -type f -path '*/skills/prompt-builder/prompt_lint.py' -print -quit 2>/dev/null); \
-if [ -n "$L" ]; then python3 "$L" --question; else echo "prompt_lint.py 없음 — 질문 점검 건너뜀 (찾은 위치: $(pwd))"; fi <<'PROMPT_BUILDER_EOF'
+L="${CLAUDE_SKILL_DIR}/prompt_lint.py"; \
+[ -f "$L" ] || L=$( (setopt nonomatch; grep -ls '^SKILL_VERSION = 2[[:space:]]*$' "$HOME"/.[a-zA-Z]*/skills/prompt-builder/prompt_lint.py "$HOME"/.config/*/skills/prompt-builder/prompt_lint.py | head -1) 2>/dev/null ); \
+[ -f "$L" ] || L=$( (setopt nonomatch; grep -ls '^SKILL_VERSION = 2[[:space:]]*$' ./.[a-zA-Z]*/skills/prompt-builder/prompt_lint.py | head -1) 2>/dev/null ); \
+if [ -f "$L" ]; then PROMPT_BUILDER_SKILL_VERSION=2 python3 "$L" --question; else echo "prompt_lint.py 없음 — 질문 점검 건너뜀 (찾은 위치: $(pwd))"; fi <<'PROMPT_BUILDER_EOF'
 (사용자에게 보낼 질문과 보기를 여기에 그대로)
 PROMPT_BUILDER_EOF
 ```
@@ -190,9 +192,10 @@ PROMPT_BUILDER_EOF
 
 ```bash
 cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" && \
-L=$(find . -maxdepth 4 -name node_modules -prune -o -type f -path '*/skills/prompt-builder/prompt_lint.py' -print -quit 2>/dev/null); \
-[ -n "$L" ] || L=$(find "$HOME"/.[a-zA-Z]* -maxdepth 4 \( -name .cache -o -name node_modules -o -name .git -o -name .npm -o -name .gradle -o -name .m2 -o -name .cargo -o -name .rustup \) -prune -o -type f -path '*/skills/prompt-builder/prompt_lint.py' -print -quit 2>/dev/null); \
-if [ -n "$L" ]; then python3 "$L"; else echo "prompt_lint.py 없음 — 아래 목록으로 직접 점검 (찾은 위치: $(pwd))"; fi <<'PROMPT_BUILDER_EOF'
+L="${CLAUDE_SKILL_DIR}/prompt_lint.py"; \
+[ -f "$L" ] || L=$( (setopt nonomatch; grep -ls '^SKILL_VERSION = 2[[:space:]]*$' "$HOME"/.[a-zA-Z]*/skills/prompt-builder/prompt_lint.py "$HOME"/.config/*/skills/prompt-builder/prompt_lint.py | head -1) 2>/dev/null ); \
+[ -f "$L" ] || L=$( (setopt nonomatch; grep -ls '^SKILL_VERSION = 2[[:space:]]*$' ./.[a-zA-Z]*/skills/prompt-builder/prompt_lint.py | head -1) 2>/dev/null ); \
+if [ -f "$L" ]; then PROMPT_BUILDER_SKILL_VERSION=2 python3 "$L"; else echo "prompt_lint.py 없음 — 아래 목록으로 직접 점검 (찾은 위치: $(pwd))"; fi <<'PROMPT_BUILDER_EOF'
 (보여 줄 답 전체를 여기에 그대로 — 프롬프트는 코드 블록 안에)
 PROMPT_BUILDER_EOF
 ```
@@ -214,7 +217,7 @@ PROMPT_BUILDER_EOF
 - **"△ 검증 명령 … 출처"** 경고를 없애려고 출처를 지어 붙이지 않는다. lint는 출처 파일에 그 명령이 실제로 있는지 확인한다.
 - **"점검할 프롬프트가 없습니다"가 나오면** 위 형식(`칸 이름: 값`)으로 다시 쓰고 실행한다. 이것도 3번 안에 센다.
 - **사용자가 고칠 곳을 알려 줘서 프롬프트를 고쳤다면** 횟수를 처음부터 다시 센다.
-- **점검기가 없으면** 아래를 하나씩 직접 확인한다.
+- **점검기가 없으면, 또는 점검을 실행하지 못했다는 줄(내부 오류·버전 불일치)이 나오면** 아래를 하나씩 직접 확인한다.
   - [ ] `대상:`의 경로가 모두 실제로 있다 (또는 `(새 파일)`·`(확인 필요)` 표시가 있다)
   - [ ] `완료 기준:`의 줄마다 `— 확인:`이 있고 "잘 동작", "정상적으로"처럼 확인할 수 없는 말이 없다
   - [ ] `검증:`의 명령이 규칙 3을 지킨다

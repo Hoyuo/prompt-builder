@@ -21,7 +21,11 @@
   python3 prompt_helper.py scan --text "로그인 버그 고쳐 줘"   # 짧은 요청은 인자로도 가능
   python3 prompt_helper.py template [--en]    # --en: 영어 요청용 형식
 
-종료 코드: 0 정상, 2 입력 오류(빈 요청, 없는 루트 등)
+종료 코드: 0 정상, 2 입력 오류(빈 요청, 없는 루트 등),
+          3 단서를 뽑지 못함(스크립트 내부 오류, 또는 SKILL.md와 버전이 다름 — SKILL.md 1단계 표의 항목을 직접 점검)
+
+환경 변수 PROMPT_BUILDER_SKILL_VERSION이 있으면 SKILL_VERSION과 견준다. SKILL.md의 명령이 이 값을 넘기므로,
+다른 설치본의 스크립트와 짝이 맞지 않으면 한 줄로 알리고 3으로 끝낸다. prompt_lint.py도 같은 값을 쓴다.
 """
 
 import json
@@ -35,6 +39,11 @@ from pathlib import Path
 # ─────────────────────────────────────────────────────────────
 # 조정 가능한 설정 — 팀 상황에 맞게 이 부분만 고치면 된다
 # ─────────────────────────────────────────────────────────────
+
+# SKILL.md와 두 스크립트의 짝 버전. SKILL.md의 명령이 넘기는 PROMPT_BUILDER_SKILL_VERSION과 같아야 한다
+# (SKILL.md가 스크립트에 기대는 출력·동작을 바꾸면 함께 올린다). SKILL.md는 0열에 "SKILL_VERSION = 버전" 줄이
+# 그대로 든 설치본만 고르므로 이 줄의 모양을 바꾸지 않는다. prompt_lint.py에도 같은 줄이 있다
+SKILL_VERSION = 2
 
 # 영문 키워드 경계. 파이썬 \b는 한글도 글자로 보기 때문에 "push해줘"에서 경계를 못 찾는다.
 # 그래서 영문·숫자·밑줄만 경계 판단에 쓴다.
@@ -163,7 +172,7 @@ NEW_FEATURE_PATTERNS_EN = [
 ]
 
 # 위험 작업 — 되돌리기 어렵거나 저장소 밖에 영향을 주는 것.
-# SKILL.md 4단계의 위험 작업 목록과 맞춰 둔다 (테스트로 확인).
+# SKILL.md 5단계 6번의 위험 작업 목록과 맞춰 둔다 (테스트로 확인).
 DANGER_PATTERNS = [
     L + r"push" + R, r"푸시", L + r"force" + R, r"강제", r"reset\s+--hard", r"rm\s+-rf",
     L + r"drop" + R, L + r"truncate" + R, r"삭제", L + r"delete" + R,
@@ -172,6 +181,8 @@ DANGER_PATTERNS = [
     r"릴리스", r"릴리즈", L + r"release" + R, L + r"publish" + R, r"마이그레이션", L + r"migrat",
     L + r"(ship\s+(it|to)|go\s+live|wipe|erase)" + R,
 ]
+# 위험 작업 낱말이 든 화면 요소 이름 — 위험 작업을 찾기 전에 뺀다 ("drag and drop", "drop-down", "drop shadow")
+DANGER_UI_PHRASES = re.compile(L + r"(drag[\s\-]*(and|&|n)[\s\-]*drop|drop[\s\-]*(down|zone|shadow|target)s?)" + R, re.I)
 
 # 한 프롬프트에 담기 많은 작업 기준 — 넘으면 프롬프트를 나누라고 알린다
 MAX_NUMBERED_ITEMS = 5
@@ -190,6 +201,11 @@ NPM_DEFAULT_TEST = "no test specified"
 PROJECT_MARKERS = ("package.json", "pubspec.yaml", "build.gradle", "build.gradle.kts",
                    "pyproject.toml", "Cargo.toml", "go.mod", "pom.xml", "Makefile")
 
+# 설정 파일 없는 파이썬 프로젝트: tests/test_*.py가 무엇을 가져오는지로 pytest·unittest를 정한다 (앞의 몇 파일만 읽는다)
+MAX_PY_TEST_FILES = 20
+PYTEST_IMPORT_RE = re.compile(r"^\s*(import\s+pytest|from\s+pytest)(?![A-Za-z0-9_])", re.M)
+UNITTEST_IMPORT_RE = re.compile(r"^\s*(import\s+unittest|from\s+unittest)(?![A-Za-z0-9_])", re.M)
+
 # ─────────────────────────────────────────────────────────────
 # 요청 분석
 # ─────────────────────────────────────────────────────────────
@@ -200,21 +216,63 @@ FLAGS = re.IGNORECASE | re.MULTILINE
 QUOTED_RE = re.compile(r"(?<![A-Za-z])'(?:[^'\n]|(?<=[A-Za-z])'(?=[A-Za-z]))*'(?![A-Za-z])|\"[^\"\n]*\"|`[^`\n]*`|‘[^’\n]*’|“[^”\n]*”|「[^」\n]*」")
 
 
-# 한국어 서술어 끝 ("떠요", "뭐야", "고쳐", "해줘", "이상함", "안 돼", "느려"). 화면 이름("장바구니", "결제")은 여기에 걸리지 않는다
-KO_PREDICATE_RE = re.compile(r"(요|다|줘|봐|와|워|래|해|돼|야|어|아|여|려|쳐|져|음|함|임|네|냐|까|죠|지|셈)[.,!?~…]*$")
+# 한국어 서술어 끝 ("떠요", "뭐야", "고쳐", "해줘", "이상함", "안 돼", "느려", "에러 뜸", "안됨", "왜그럼").
+# 화면 이름("장바구니", "결제")은 여기에 걸리지 않는다
+KO_PREDICATE_RE = re.compile(r"(요|다|줘|봐|와|워|래|해|돼|야|어|아|여|려|쳐|져|음|함|임|림|김|네|냐|까|죠|지|셈|뜸|됨|옴|남|짐|럼)[.,!?~…]*$")
+# 명사 끝으로는 거의 쓰이지 않는 서술어 끝 ("고쳐줘", "올려줘", "안됨", "있나요"). 이 끝을 가진 낱말은 줄 어디에 있어도
+# 서술어로 본다 ("고쳐줘 TypeError: x is not a function"). 위의 다른 끝은 이름에도 흔해서 줄 끝이거나 한글 낱말이 둘 이상 이어질 때만 본다
+KO_STRONG_PREDICATE_RE = re.compile(r"(줘|죠|냐|돼|됨|뜸|봐|쳐|져|니다|세요|해요|어요|아요|네요|데요|까요|는데|줄래|할래)[.,!?~…]*$")
+# 바로 뒤의 한글 낱말을 이름으로 만드는 영어 낱말 ("the 마이페이지 button", "to the 메모 screen")
+EN_DETERMINERS = {"the", "a", "an", "my", "your", "this", "that", "to", "in", "on", "of", "for", "from", "with", "at"}
+
+
+def _ko_predicate(words):
+    """한 줄의 낱말 가운데 한국어 서술어가 있는지.
+    - 강한 서술어 끝(KO_STRONG_PREDICATE_RE)을 가진 한글 낱말은 바로 앞이 영어 관사·전치사가 아니면 서술어다
+    - 그 밖에는 한글이 든 낱말이 이어진 묶음마다, 마지막 낱말이 서술어 끝이고, 바로 앞이 영어 관사·전치사가 아니고,
+      줄(문장) 끝이거나, 두 낱말 이상이면서 바로 앞이 영어 낱말이 아니면 서술어다
+      ("the page says 데이터 없음 even though …"의 "데이터 없음"은 영어 문장 속 화면 문구다)"""
+    for k, w in enumerate(words):
+        if re.search(r"[가-힣]", w) and KO_STRONG_PREDICATE_RE.search(w):
+            before = words[k - 1].strip("\"'()[],.:;!?").lower() if k else ""
+            if before not in EN_DETERMINERS:
+                return True
+    i = 0
+    while i < len(words):
+        if not re.search(r"[가-힣]", words[i]):
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(words) and re.search(r"[가-힣]", words[j + 1]):
+            j += 1
+        before = words[i - 1].strip("\"'()[],.:;!?").lower() if i else ""
+        ends = j == len(words) - 1 or re.search(r"[.!?…]$", words[j]) or not re.search(r"\w", words[j + 1])
+        after_en = bool(re.fullmatch(r"[a-z][a-z'’\-]*", before))
+        if KO_PREDICATE_RE.search(words[j]) and before not in EN_DETERMINERS and (ends or (j > i and not after_en)):
+            return True
+        i = j + 1
+    return False
 
 
 def request_lang(text):
-    """요청의 언어. 따옴표 안 문구와 경로·URL을 뺀 낱말 가운데 영어로만 된 낱말이 한글이 든 낱말보다 많으면 'en'"""
-    words = QUOTED_RE.sub(" ", URL_RE.sub(" ", text or "")).split()
-    words = [w for w in words if not re.search(r"[./\\]\w", w)]
-    ko = [w for w in words if re.search(r"[가-힣]", w)]
-    en = sum(1 for w in words if re.fullmatch(r"\(?[A-Za-z][A-Za-z'’\-]*[.,!?;:)]*", w))
-    # 문장을 맺는 말(서술어)의 언어를 따른다. 한국어 요청에 영어 에러 문구를 붙여 넣거나("TypeError: … 이거 뭐야"),
-    # 영어 요청에 한국어 화면 이름을 섞는("the 장바구니 page is broken") 일이 흔하기 때문이다
-    if any(KO_PREDICATE_RE.search(w) for w in ko):
+    """요청의 언어. 한국어 서술어가 있으면 'ko'. 없으면 따옴표 안 문구와 경로·URL을 뺀 낱말 가운데
+    영어로만 된 낱말이 한글이 든 낱말보다 많을 때 'en'"""
+    ko, en, predicate = 0, 0, False
+    for line in QUOTED_RE.sub(" ", URL_RE.sub(" ", text or "")).splitlines():
+        words = [w for w in line.split() if not re.search(r"[./\\]\w", w)]
+        ko += sum(1 for w in words if re.search(r"[가-힣]", w))
+        en += sum(1 for w in words if re.fullmatch(r"\(?[A-Za-z][A-Za-z'’\-]*[.,!?;:)]*", w))
+        # 문장을 맺는 말(서술어)의 언어를 따른다. 한국어 요청에 영어 에러 문구를 붙여 넣거나("TypeError: … 에러 뜸"),
+        # 영어 요청에 한국어 화면 이름을 섞는("the 마이페이지 button doesn't work") 일이 흔하기 때문이다
+        predicate = predicate or _ko_predicate(words)
+    if predicate:
         return "ko"
-    return "en" if en > len(ko) else "ko"
+    return "en" if en > ko else "ko"
+
+
+def danger_words(text):
+    """위험 작업 표현 (화면 요소 이름 "drag and drop" 등은 빼고 본다)"""
+    return _matches(DANGER_PATTERNS, DANGER_UI_PHRASES.sub(" ", text or ""))
 
 
 def _any(patterns, text):
@@ -249,7 +307,7 @@ def analyze_request(text):
         "open_ended": _matches(OPEN_ENDED_PATTERNS + (OPEN_ENDED_PATTERNS_EN if en else []), cues),
         "new_feature": _matches(NEW_FEATURE_PATTERNS + (NEW_FEATURE_PATTERNS_EN if en else []), cues),
         "vague": _matches(VAGUE_PATTERNS + (VAGUE_PATTERNS_EN if en else []), cues),
-        "danger": _matches(DANGER_PATTERNS, text),
+        "danger": danger_words(text),
         "too_big": numbered > MAX_NUMBERED_ITEMS or raw_length > MAX_LENGTH,
         "numbered_items": numbered,
         "length": raw_length,
@@ -260,6 +318,16 @@ def analyze_request(text):
 # 저장소 분석
 # ─────────────────────────────────────────────────────────────
 
+# 경로로 인정하는 파일 확장자 (그 밖의 "a.b"는 코드 식별자로 본다: response.data, user.name)
+FILE_EXTS = {
+    "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "kt", "kts", "java", "dart", "swift", "go", "rs",
+    "md", "mdx", "json", "yaml", "yml", "toml", "sql", "gradle", "xml", "html", "css", "scss", "vue",
+    "svelte", "sh", "txt", "cfg", "ini", "lock", "properties", "plist", "c", "h", "cpp", "hpp", "m",
+    "mm", "rb", "php", "cs", "env", "graphql", "proto", "csv", "png", "jpg", "svg",
+}
+# 파일 이름 끝 확장자 모양. 길이는 FILE_EXTS의 가장 긴 것을 따른다 (properties). 표에 없는 확장자는 뒤에서 코드 식별자로 거른다
+_EXT = r"\.[A-Za-z][A-Za-z0-9]{0,%d}" % (max(len(e) for e in FILE_EXTS) - 1)
+
 URL_RE = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*://\S+")
 EMAIL_RE = re.compile(r"(?<![A-Za-z0-9_.+\-])[A-Za-z0-9_.+\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+")
 # 경로 한 구간: 영문·숫자·기호, Next.js의 [id]·[...slug], @modal, $id. (shop)처럼 구간 전체가 괄호인 것(라우트 그룹)은 따로 받는다
@@ -268,7 +336,7 @@ _GROUP_SEG = r"\([^)\s/]+\)"
 # 경로 후보: 백틱 내용, 확장자 있는 파일 이름, 슬래시가 든 경로 (영문·숫자·기호만 — 조사 앞에서 끊긴다)
 PATH_RE = re.compile(
     r"`([^`\n]+)`"
-    r"|(?<![A-Za-z0-9_\-./가-힣])([A-Za-z0-9_\-./]*[A-Za-z0-9_\-]\.[A-Za-z][A-Za-z0-9]{0,4})(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_\-./가-힣])([A-Za-z0-9_\-./]*[A-Za-z0-9_\-]" + _EXT + r")(?![A-Za-z0-9_])"
     r"|(?<![A-Za-z0-9_\-./])(" + _SEG + r"/(?:" + _SEG + "|" + _GROUP_SEG + r")(?:/(?:" + _SEG + "|" + _GROUP_SEG + r")?)*)"
 )
 # 파일 이름처럼 보이지만 파일이 아닌 흔한 표기
@@ -316,6 +384,30 @@ def _inside(root, p):
         return True
     except (ValueError, OSError):
         return False
+
+
+def _listing(d):
+    """폴더의 실제 이름 {NFC 이름: 디스크의 이름} (macOS는 한글 이름을 풀어서(NFD) 저장한다)"""
+    try:
+        return {unicodedata.normalize("NFC", n): n for n in os.listdir(d)}
+    except (OSError, ValueError):
+        return {}
+
+
+def real_case(root, rel):
+    """rel의 구간마다 실제 폴더 목록과 맞춰 본 경로. 대소문자만 다르면 실제 표기로 돌려주고, 없으면 None.
+    macOS처럼 대소문자를 가리지 않는 파일 시스템에서도 틀린 표기를 알아보려는 것이다"""
+    out, cur = [], Path(root)
+    for seg in [s for s in unicodedata.normalize("NFC", rel).split("/") if s not in ("", ".")]:
+        names = _listing(cur)
+        if seg not in names:
+            same = [n for n in names if n.lower() == seg.lower()]
+            if len(same) != 1:
+                return None
+            seg = same[0]
+        out.append(seg)
+        cur = cur / names[seg]
+    return "/".join(out) + ("/" if rel.endswith("/") and out else "")
 
 
 MAX_WORD_LEN = 200
@@ -366,19 +458,11 @@ def _candidates(text, root=None):
 HANGUL_PATH_RE = re.compile(r"(?<![\w\-./])([\w\-./]*[가-힣][\w\-./]*)")
 # 확장자 없이도 파일로 보는 이름
 BARE_FILENAMES = {"Dockerfile", "Makefile", "Jenkinsfile", "Procfile", "Gemfile", "Podfile",
-                  "Brewfile", "Vagrantfile", "Rakefile", "LICENSE", "CODEOWNERS", "gradlew"}
+                  "Brewfile", "Vagrantfile", "Rakefile", "LICENSE", "CODEOWNERS"}
 
-
-# 경로로 인정하는 파일 확장자 (그 밖의 "a.b"는 코드 식별자로 본다: response.data, user.name)
-FILE_EXTS = {
-    "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "kt", "kts", "java", "dart", "swift", "go", "rs",
-    "md", "mdx", "json", "yaml", "yml", "toml", "sql", "gradle", "xml", "html", "css", "scss", "vue",
-    "svelte", "sh", "txt", "cfg", "ini", "lock", "properties", "plist", "c", "h", "cpp", "hpp", "m",
-    "mm", "rb", "php", "cs", "env", "graphql", "proto", "csv", "png", "jpg", "svg",
-}
 
 MAX_PARTICLE_LEN = 4
-EXT_TAIL_RE = re.compile(r"^(.*\.[A-Za-z][A-Za-z0-9]{0,4})[가-힣]{1,%d}$" % MAX_PARTICLE_LEN)
+EXT_TAIL_RE = re.compile(r"^(.*" + _EXT + r")[가-힣]{1,%d}$" % MAX_PARTICLE_LEN)
 
 
 def hangul_candidates(text, root, include_missing=False):
@@ -387,7 +471,7 @@ def hangul_candidates(text, root, include_missing=False):
     out = []
     for m in HANGUL_PATH_RE.finditer(URL_RE.sub(" ", drop_long_words(text))):
         word = m.group(1).rstrip(".,)")
-        if "/" not in word and not re.search(r"\.[A-Za-z][A-Za-z0-9]{0,4}", word):
+        if "/" not in word and not re.search(_EXT, word):
             continue
         found_one = False
         cur, cut = word, 0
@@ -407,14 +491,14 @@ def hangul_candidates(text, root, include_missing=False):
             cur, cut = cur[:-1], cut + 1
         if include_missing and not found_one and re.search(r"[가-힣]", word):
             m2 = EXT_TAIL_RE.match(word)
-            miss = m2.group(1) if m2 else (word if re.search(r"\.[A-Za-z][A-Za-z0-9]{0,4}$", word) else None)
+            miss = m2.group(1) if m2 else (word if re.search(_EXT + "$", word) else None)
             # 없는 것은 파일 확장자로 끝날 때만 경로로 본다 (response.data를 → 코드 식별자)
             if miss and miss.rsplit(".", 1)[-1].lower() in FILE_EXTS and miss not in out:
                 out.append(miss)
     return out
 
 
-_BARE_LOWER = {n.lower(): n for n in BARE_FILENAMES if n != "gradlew"}
+_BARE_LOWER = {n.lower(): n for n in BARE_FILENAMES}
 
 
 def bare_file_candidates(text, root):
@@ -528,6 +612,15 @@ def _commands_in(d):
         if has_tests or (d / "pytest.ini").exists():        # tests/에 __init__.py만 있으면 후보로 내지 않는다
             prefix = "uv run " if (d / "uv.lock").exists() else ""
             cmds.append(f"{prefix}pytest")
+    elif (d / "tests").is_dir():
+        # 설정 파일 없이 tests/test_*.py만 있는 파이썬 프로젝트 — 테스트 파일이 가져오는 것으로 러너를 정한다
+        files = sorted(d.glob("tests/**/test_*.py"))[:MAX_PY_TEST_FILES]
+        heads = [_read(f) for f in files]
+        if any(PYTEST_IMPORT_RE.search(h) for h in heads) or any(d.glob("tests/**/conftest.py")) \
+                or (d / "conftest.py").exists():
+            cmds.append("pytest")
+        elif any(UNITTEST_IMPORT_RE.search(h) for h in heads):
+            cmds.append("python3 -m unittest discover -s tests")
     if (d / "Cargo.toml").exists():
         cmds += ["cargo test", "cargo clippy"]
     if (d / "go.mod").exists():
@@ -539,23 +632,31 @@ def _commands_in(d):
     return cmds
 
 
-def detect_verify_commands(root, targets=()):
-    """루트와, 대상 경로에서 가장 가까운 하위 프로젝트의 검증 명령 후보.
-
-    반환: [{"dir": ".", "cmd": "pnpm test"}, {"dir": "apps/web", "cmd": "pnpm test"}, ...]
-    """
-    out = []
+def project_dirs(root, targets=()):
+    """루트와, 대상마다 위로 올라가며 찾은 가장 가까운 프로젝트 폴더(설정 파일이 있는 곳)"""
     dirs = [root]
-    for t in targets:                          # 대상에서 위로 올라가며 가장 가까운 프로젝트 폴더
-        p = (root / t)
-        cur = p if p.is_dir() else p.parent
+    for t in targets:
+        p = root / t
+        try:
+            cur = p if p.is_dir() else p.parent
+        except (OSError, ValueError):
+            continue
         while _inside(root, cur) and cur != root:
             if any((cur / m).exists() for m in PROJECT_MARKERS):
                 if cur not in dirs:
                     dirs.append(cur)
                 break
             cur = cur.parent
-    for d in dirs:
+    return dirs
+
+
+def detect_verify_commands(root, targets=()):
+    """루트와, 대상 경로에서 가장 가까운 하위 프로젝트의 검증 명령 후보.
+
+    반환: [{"dir": ".", "cmd": "pnpm test"}, {"dir": "apps/web", "cmd": "pnpm test"}, ...]
+    """
+    out = []
+    for d in project_dirs(root, targets):
         try:
             rel = "." if d == root else str(d.relative_to(root))
             out += [{"dir": rel, "cmd": c} for c in _commands_in(d)]
@@ -686,13 +787,35 @@ def _fail(msg):
     return 2
 
 
+def version_mismatch(script):
+    """SKILL.md가 넘긴 PROMPT_BUILDER_SKILL_VERSION이 SKILL_VERSION과 다르면 알릴 한 줄, 같거나 없으면 None"""
+    want = os.environ.get("PROMPT_BUILDER_SKILL_VERSION")
+    if want is None or want.strip() == str(SKILL_VERSION):
+        return None
+    return (f"{os.path.abspath(script)}은(는) 버전 {SKILL_VERSION}인데 SKILL.md는 버전 {want.strip() or '(빈 값)'}을 기대합니다 — "
+            f"다른 설치본에서 온 스크립트입니다. 이 점검은 건너뛰고 SKILL.md의 직접 점검 목록으로 확인하세요. "
+            f"SKILL.md와 스크립트를 같은 버전으로 다시 설치하면 고쳐집니다")
+
+
 def main(argv):
+    try:
+        return _main(argv)
+    except Exception as e:                     # 예상 못 한 오류도 1·2와 섞이지 않게 3으로 끝낸다
+        print(f"단서를 뽑지 못했습니다(내부 오류: {type(e).__name__}). SKILL.md 1단계 표의 항목을 직접 점검하세요")
+        return 3
+
+
+def _main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         print(__doc__)
         return 0
     for stream in (sys.stdout, sys.stderr):    # 로캘이 UTF-8이 아니어도 한글 출력에서 죽지 않게
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+    mismatch = version_mismatch(__file__)
+    if mismatch:
+        print(mismatch)
+        return 3
     mode, args = argv[1], list(argv[2:])
     if mode == "template":
         print(TEMPLATE_EN if "--en" in args else TEMPLATE)

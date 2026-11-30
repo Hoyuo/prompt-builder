@@ -9,7 +9,7 @@
 
   ✗ 오류
     - 필수 칸(요청 원문·상황·목표·대상·완료 기준·검증·제약·가정·작업 규칙)이 없거나 비었거나
-      템플릿 자리표시자가 남음
+      템플릿 자리표시자가 남음 (참고 칸 포함, 실제 내용 옆에 남은 것도)
     - 제약에 SKILL.md의 자리표시자("(요청에 있던 문장 그대로)" 등)가 그대로 남음
     - 대상에 경로가 하나도 없음, 또는 저장소에 없는 경로에 (확인 필요)·(새 파일) 표시가 없음
     - 완료 기준 줄에 '— 확인: …'이 없거나 비었음 ("검증 명령이 통과한다"류 줄은 예외)
@@ -29,7 +29,10 @@
   PROMPT_BUILDER_EOF
 
 여러 프롬프트("프롬프트 1/3" 등)를 한 번에 넣으면 머리줄이나 "요청 원문:"마다 나눠 각각 점검한다.
-종료 코드: 0 오류 없음(경고만 있을 수 있음), 1 오류 있음, 2 입력 오류
+종료 코드: 0 오류 없음(경고만 있을 수 있음), 1 오류 있음, 2 입력 오류,
+          3 점검하지 못함(점검기 내부 오류, 또는 SKILL.md와 버전이 다름 — SKILL.md 4단계 '내보내기 전 점검'의 목록으로 직접 확인).
+          버전은 prompt_helper.SKILL_VERSION을 환경 변수 PROMPT_BUILDER_SKILL_VERSION과 견준다 (값이 없으면 보지 않는다).
+          이 파일의 SKILL_VERSION이 같은 폴더 prompt_helper.py의 것과 달라도 3으로 끝낸다
 
 사용자에게 보낼 질문을 점검하려면 --question (stdin에 질문 글. 저장소는 보지 않고 △만 낸다)
   △ 질문이 3개 이상, 코드 표기, 개발 용어, 보기가 없음
@@ -40,6 +43,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -49,6 +53,10 @@ import prompt_helper as ph  # noqa: E402
 # ─────────────────────────────────────────────────────────────
 # 조정 가능한 설정
 # ─────────────────────────────────────────────────────────────
+
+# SKILL.md·prompt_helper.py와 짝 버전. 같은 폴더의 prompt_helper.SKILL_VERSION과 다르면 점검하지 않고 3으로 끝낸다.
+# SKILL.md는 0열에 "SKILL_VERSION = 버전" 줄이 그대로 든 설치본만 고르므로 이 줄의 모양을 바꾸지 않는다
+SKILL_VERSION = 2
 
 REQUIRED = ["요청 원문", "상황", "목표", "대상", "완료 기준", "검증", "제약", "가정", "작업 규칙"]
 OPTIONAL = ["참고"]
@@ -89,7 +97,7 @@ LABEL_VARIANTS_ALL = {_k: LABEL_VARIANTS[_k] + "|(?i:" + _v + ")" for _k, _v in 
 
 UNVERIFIED_MARK = re.compile(r"\(\s*(확인\s*필요|(?i:needs?\s+check(ing)?|unverified|to\s+be\s+confirmed))\s*\)")
 NEW_FILE_MARK = re.compile(r"\(\s*(새\s*(파일|폴더)|새로\s*만듦|새로\s*만들|신규(\s*(파일|폴더))?|(?i:new(\s+(file|folder))?))\s*\)"
-                           r"|[—\-]\s*(새\s*(파일|폴더)|(?i:new\s+(file|folder)))")
+                           r"|[—\-]\s*(새\s*(파일|폴더)|(?i:new\s+(file|folder)))(?![A-Za-z가-힣])")   # "— 새 파일을 만들지 않는다"는 표시가 아니다
 SOURCE_RE = re.compile(r"(?:출처|(?i:source))\s*[:：]\s*`?([^\s)`,]+)`?")
 # 머리줄은 들여쓰지 않은 줄이고, "프롬프트 n/m" 뒤에는 꾸밈(콜론·대시·괄호)만 올 수 있다 (뒤에 문장이 이어지면 본문)
 PROMPT_HEADER_RE = re.compile(
@@ -129,7 +137,7 @@ JS_RUNNERS = {"npm", "pnpm", "yarn", "bun"}
 MAX_GOAL_LEN = 200
 MAX_TARGETS = 3
 
-# SKILL.md 규칙 2의 자리표시자. 제약에 글자 그대로 남아 있으면 ✗ (예시 문구를 그대로 베낀 것)
+# SKILL.md 4단계 '제약' 설명의 자리표시자. 제약에 글자 그대로 남아 있으면 ✗ (예시 문구를 그대로 베낀 것)
 CONSTRAINT_PLACEHOLDERS = ("(그 문서에 적힌 규칙)", "(요청에 있던 문장 그대로)",
                            "(the rule written in that doc)", "(the exact sentence from the request)")
 
@@ -139,17 +147,52 @@ CRITERIA_PLACEHOLDERS = ("(사용자가 보게 될 결과)", "(이 기준을 무
                          "(what the user will see)", "(how this criterion is checked)", "(result 2)", "(how to check)",
                          "(test file path)", "(verify command)", "(where to do what)")
 
-# 완료 기준 줄의 확인 방법 표시 ("… — 확인: 기존 테스트 tests/test_a.py")
-CHECK_MARK_RE = re.compile(r"확인\s*(방법)?\s*[:：]|(?<![A-Za-z])(?i:check(ed)?(\s+(by|with))?)\s*[:：]")
+# 완료 기준 줄의 확인 방법 표시 ("… — 확인: 기존 테스트 tests/test_a.py"). 둘레의 강조 표시(**확인:**, *확인*:)는 표시에 넣는다.
+# 낱말(글자·숫자·한글) 바로 뒤(사이에 띄어쓰기만 있어도)에 오면 표시가 아니다 ("비밀번호 확인:", "Health check:"는 화면 이름).
+# 그 밖의 구분 기호(— / | · [ => ~ 탭 등) 뒤나 항목 첫머리면 표시다
+CHECK_MARK_RE = re.compile(r"[*_]*(?:확인\s*(방법)?|(?<![A-Za-z])(?i:check(ed)?(\s+(by|with))?))[*_]*\s*[:：][*_]*")
+CHECK_MARK_AFTER_WORD_RE = re.compile(r"[^\W_][ \u00a0]*$")
 # "명령이 통과한다"류 — 다른 것을 망가뜨리지 않았다는 줄. 확인 표시가 없어도 되지만 이것만으로는 부족하다
 QUANTITY_ABOVE_RE = re.compile(r"(\d|[개번명회건곳])\s*이상")   # "두 개 이상 없다"의 이상은 수량이다
-# 통과류 줄. "통과하고 …", "통과한 뒤 …"처럼 뒤에 다른 서술이 이어지면 아니다 (뒤의 괄호 설명은 괜찮다)
-PASS_RE = re.compile(r"(검증\s*명령|테스트|빌드|린트|타입\s*검사|typecheck|lint|test|build)[^\n]*"
-                     r"(통과(?!하고|하며|하면|하면서|해서|하여|한\s*(뒤|다음|후))"
-                     r"|(?<![A-Za-z])pass(es|ing)?(?![A-Za-z])(?!\s*(and|,|then|before|after|while)(?![A-Za-z])))", re.I)
+# 통과류 줄: 통과하는 것이 검증 명령·테스트·빌드·린트·타입 검사 자체여야 한다 ("결제가 통과된다"는 화면 결과).
+# 그 낱말이나 명령(백틱, ./·/가 든 경로, 알려진 도구) 바로 뒤에 조사 하나와 짧은 부사 하나까지만 올 수 있다.
+# "통과하고 …", "통과한 뒤 …"처럼 뒤에 다른 서술이 이어지면 아니다 (뒤의 괄호 설명은 괜찮다)
+_PASS_KEY = (r"(검증\s*명령|테스트|빌드|린트|타입\s*검사|" + ph.L + r"(CI|typecheck|type-check|lint|tests?|builds?|"
+             r"test\s+suite|checks|verify\s+command|command)" + ph.R + r")")
+_PASS_CMD = (r"(`[^`\n]+`|[A-Za-z0-9_\-.]*[./][A-Za-z0-9_\-./:]*[A-Za-z0-9_]|" + ph.L + r"(pytest|jest|vitest|tsc|eslint|"
+             r"mypy|ruff|clippy|gradlew|mvn|flutter\s+(test|analyze)|dart\s+(test|analyze)|go\s+(test|vet)|"
+             r"cargo\s+(test|clippy|build))" + ph.R + r")")
+_PASS_ADV_KO = (r"(모두|전부|다|모두\s*다|다시|계속|여전히|그대로|무사히|함께|역시|문제\s*없이|에러\s*없이|오류\s*없이|잘|정상적으로|"
+                r"하나도|전혀|초록색으로|녹색으로)")
+# 주어: 낱말·명령 (+ 명령 옵션 "tsc --noEmit", 복수 "들", "코드"·"스위트" 등, 괄호 설명)
+_PASS_SUBJ = (r"(" + _PASS_KEY + "|" + _PASS_CMD + r"(\s+--?[A-Za-z][A-Za-z0-9_\-=.]*)*)\s*(들)?"
+              r"(\s*(코드|스위트|케이스|전체|전부))?(\s*\([^)\n]*\))?")
+# 깨지지 않는다류: 뒤에 다른 서술이 이어지면("깨지지 않고 …", "실패하지 않으면 …") 아니다
+_PASS_NOT_KO = r"(?!고|으면|으며|으면서|아서|아야|은\s*(뒤|다음|후))"
+# 통과류 줄은 통과·성공·부정 표현으로 끝나야 한다. 뒤에는 그 말의 끝(한다, 함, 했다, 해야 함, 할 것, 하는지 확인한다 …),
+# 괄호 설명, 대시 뒤 메모, 문장 부호만 올 수 있다.
+# "통과했다고 화면에 뜬다", "성공했다는 알림", "The tests pass message appears"는 화면 결과다
+# 끝의 괄호 설명, 대시 뒤 메모("— 새 테스트 포함"), 영어 ", including …"은 괜찮다. 메모에 확인 표시가 있으면 보통 기준 줄이다
+_PASS_NOTE = (r"(\s*([—–]|\s-\s|,\s*(including|incl\.)(?![A-Za-z]))"
+              r"(?![^\n]*(확인\s*(방법)?|(?<![A-Za-z])(?i:check(ed)?))\s*[*_]*\s*[:：])[^\n]*)?")
+_PASS_END = r"\s*(\([^)\n]*\))?" + _PASS_NOTE + r"\s*[.!。…~]*\s*$"
+_PASS_END_KO = (r"([가-힣]*는지\s*확인[가-힣]*"          # "통과하는지 확인한다"
+                r"|[가-힣]*(?<![고는며면서라지데을를이가의에])(\s+(한다|합니다|함|해요|된다|됩니다|것|것이다|것입니다|것임))?)"
+                + _PASS_END)
+_PASS_END_EN = (r"(\s+(again|now|locally|cleanly|successfully|on\s+CI|without\s+(any\s+)?errors?|with\s+no\s+errors?))*"
+                + _PASS_END)
+PASS_RE = re.compile(
+    _PASS_SUBJ + r"\s*(이|가|은|는|도|을|를|에|까지)?\s*(" + _PASS_ADV_KO + r"\s*){0,3}"
+    r"(통과(?!하고|하며|하면|하면서|해서|하여|한\s*(뒤|다음|후))|성공(?!하고|하면|해서|한\s*(뒤|다음|후))|초록|녹색|그린"
+    r"|(깨지지|실패하지)\s*않" + _PASS_NOT_KO + r"|((에러|오류)\s*없이|성공적으로)\s*(끝나|끝난|끝납|돈다|돌아|실행된|완료)"
+    r"|(에러|오류)(가|는)?\s*(하나도\s*)?없(다|음|습니다|어야))" + _PASS_END_KO +
+    r"|" + _PASS_SUBJ + r"\s+((all|still|both|now|again|successfully|cleanly|should|must|will|shall|needs?\s+to|continues?\s+to|keeps?(\s+on)?)\s+){0,3}"
+    r"(pass(es|ing)?|succeed(s|ed)?|(is|are|stays?|turns?)\s+green|(do|does|will)\s*(not|n't)\s+(fail|break))(?![A-Za-z])"
+    + _PASS_END_EN +
+    r"|(?<![A-Za-z])no\s+((existing|other|current)\s+)?" + _PASS_KEY + r"\s+(fail|break)s?(?![A-Za-z])" + _PASS_END_EN, re.I)
 # 확인에 "테스트를 추가"라고 썼으면 대상에 테스트 파일이 있어야 한다 (어디에 넣을지 정해 두게)
 TEST_ADD_RE = re.compile(r"확인\s*(방법)?\s*[:：][^\n]*테스트를?\s*(하나\s*)?(추가|작성|만들)"
-                         r"|(?i:check)\s*[:：][^\n]*(?i:(add|write)(ing)?\s+(a\s+|new\s+)*tests?)(?![A-Za-z])")
+                         r"|(?i:check)\s*[:：][^\n]*(?i:(add|adding|write|writing)\s+(a\s+|new\s+)*tests?)(?![A-Za-z])")
 # "사람이 직접" 확인 (영어 형식은 "manual —")
 MANUAL_RE = re.compile(r"사람이\s*직접|(?i:manual(ly)?|by\s+hand)(?![A-Za-z])")
 TEST_DIRS = {"test", "tests", "spec", "specs", "__tests__", "e2e", "cypress"}
@@ -186,6 +229,7 @@ MAX_ASSUMPTIONS = 3
 # 목표·완료 기준·가정·상황의 API 주소. 저장소 추적 파일 어디에도 없으면 △ (지어낸 주소 방지)
 API_RE = re.compile(r"(GET|POST|PUT|PATCH|DELETE)\s+(/[A-Za-z0-9_\-/{}:.]+)")   # 영문만 — 뒤에 붙은 조사는 뺀다
 GIT_GREP_TIMEOUT = 5
+MAX_API_CHECKS = 20              # 한 프롬프트에서 점검하는 주소 수 (git은 주소 수와 관계없이 grep 한 번, ls-files 한 번)
 ROUTE_DIRS = ("pages/", "app/", "routes/", "src/pages/", "src/app/", "src/routes/")   # 파일 경로가 주소가 되는 폴더
 
 # 상황 칸의 개발 용어 (상황은 화면에서 보이는 일로 쓴다). 영문은 낱말 경계, 한글은 부분 일치
@@ -263,35 +307,92 @@ def _label(line, lang="ko"):
 SPLIT_MIN_FIELDS = 4
 
 
+def _line_labels(lines, lang):
+    """줄마다 _label 결과(칸이 아니면 None). 두 규칙으로 칸이 아닌 줄을 거른다.
+    - 첫 칸 줄이 불릿이 아니면, 불릿 줄("가정:" 아래 "- 목표: 로그인 화면만 본다")은 같은 칸 이름이 불릿 없이
+      나오는 한 칸이 아니다(프롬프트를 나누는 곳도 아니다 — split_prompts). 프롬프트 전체를 불릿으로 쓴 경우는 불릿 줄이 칸이다
+    - 요청 원문은 사용자의 말이다. 요청 원문 뒤, 상황·목표가 나오기 전에 나온 칸 이름이 같은 프롬프트 뒤쪽에 제자리로
+      다시 나오면 그 줄은 요청 원문의 일부다 ("요청 원문: 앱이 꺼져\\n대상: 로그인 화면이야").
+      제자리란 형식의 순서로 더 뒤인 칸을 지나지 않고 닿는 곳이다. 가정 아래에 다시 나온 "대상: …"처럼 순서에
+      맞지 않는 줄은 그 칸에 이어진 글이므로, 이때는 앞에 나온 것이 칸이다(칸 순서만 바뀐 프롬프트)
+    같은 프롬프트의 끝은 머리줄('프롬프트 2/3')이나 다음 '요청 원문' 줄이다"""
+    labs = [_label(l, lang) for l in lines]
+    if _plain_style(labs):
+        plain = {x[0] for x in labs if x and not x[3]}
+        labs = [None if x and x[3] and x[0] in plain else x for x in labs]
+    order = {n: k for k, n in enumerate(_NAMES)}   # _NAMES는 형식의 칸 순서다
+    later, ahead = set(), [None] * len(labs)       # 뒤에서부터: 같은 프롬프트 안에서 이 줄 뒤에 제자리로 나오는 칸 이름
+    for i in range(len(labs) - 1, -1, -1):
+        ahead[i] = later
+        if PROMPT_HEADER_RE.match(lines[i]):
+            later = set()
+        elif labs[i]:
+            name = labs[i][0]
+            later = set() if name == "요청 원문" else {n for n in later if order[n] >= order[name]} | {name}
+    in_request = False
+    for i, x in enumerate(labs):
+        if PROMPT_HEADER_RE.match(lines[i]):
+            in_request = False
+        elif not x:
+            continue
+        elif x[0] == "요청 원문":
+            in_request = True
+        elif x[0] in ("상황", "목표"):           # 요청 원문이 끝나는 곳 (다음 프롬프트가 요청 원문을 빠뜨렸을 수도 있어 늘 칸이다)
+            in_request = False
+        elif in_request and x[0] in ahead[i]:
+            labs[i] = None
+    return labs
+
+
+def _plain_style(labs):
+    """첫 칸 줄이 불릿이 아닌지 (불릿 줄은 칸 안의 목록이다)"""
+    first = next((x for x in labs if x), None)
+    return bool(first) and not first[3]
+
+
+def _is_fence_line(line):
+    s = line.strip()
+    return s.startswith("```") or s.startswith("~~~")
+
+
 def split_prompts(text, lang=None):
     """프롬프트를 나눈다. '프롬프트 1/3' 머리줄은 무조건 나누는 곳이고, 그 밖에는 형식의 첫 칸인
     '요청 원문'이 칸 SPLIT_MIN_FIELDS개가 모인 뒤 다시 나오면 나눈다. 모델이 '요청 원문'을 빠뜨린
     경우를 위해, 이미 나온 '목표'부터 칸이 SPLIT_MIN_FIELDS개 이상 모인 뒤 '목표'가 다시 나와도 나눈다.
-    코드 블록 표시(```)는 무시"""
-    lines = [l for l in (text or "").splitlines() if not l.strip().startswith("```")]
+    코드 블록 표시(```, ~~~)는 무시. 줄마다 칸 이름은 한 번만 보고, 모인 칸은 집합으로 이어 센다"""
+    lines = [l for l in (text or "").splitlines() if not _is_fence_line(l)]
     lang = lang or prompt_lang(text or "")
-    lab_of = lambda l: _label(l, lang)  # noqa: E731
-    blocks, cur = [], []
-    for line in lines:
+    labs = _line_labels(lines, lang)
+    plain = _plain_style(labs)
+    blocks = []
+    cur, names, goal_names, labeled = [], set(), None, False
+
+    def close():
+        if labeled:
+            blocks.append(cur)
+    for line, lab in zip(lines, labs):
         if PROMPT_HEADER_RE.match(line):          # "프롬프트 2/3 — 화면" 머리줄은 무조건 나누는 곳
-            if any(lab_of(l) for l in cur):
-                blocks.append(cur)
-            cur = []
+            close()
+            cur, names, goal_names, labeled = [], set(), None, False
             continue
-        lab = lab_of(line)
-        if lab and lab[0] in ("요청 원문", "목표"):
-            names = [x[0] for x in map(lab_of, cur) if x]
+        if lab and lab[0] in ("요청 원문", "목표") and not (plain and lab[3]):
             if lab[0] == "목표":
-                names = names[names.index("목표"):] if "목표" in names else []
-            elif "요청 원문" not in names:      # 칸 순서가 바뀐 것이지 새 프롬프트가 아니다
-                names = []
-            if len(set(names)) >= SPLIT_MIN_FIELDS:
-                blocks.append(cur)
-                cur = []
+                seen = goal_names or set()
+            else:
+                seen = names if "요청 원문" in names else set()   # 칸 순서가 바뀐 것이지 새 프롬프트가 아니다
+            if len(seen) >= SPLIT_MIN_FIELDS:
+                close()
+                cur, names, goal_names, labeled = [], set(), None, False
         cur.append(line)
-    if cur:
-        blocks.append(cur)
-    return ["\n".join(b) for b in blocks if any(lab_of(l) for l in b)]
+        if lab:
+            labeled = True
+            names.add(lab[0])
+            if lab[0] == "목표" and goal_names is None:
+                goal_names = set()
+            if goal_names is not None:
+                goal_names.add(lab[0])
+    close()
+    return ["\n".join(b) for b in blocks]
 
 
 def parse(prompt, lang=None):
@@ -301,8 +402,8 @@ def parse(prompt, lang=None):
     """
     fields, variants, current = {}, [], None
     lang = lang or prompt_lang(prompt)
-    for line in prompt.splitlines():
-        lab = _label(line, lang)
+    lines = prompt.splitlines()
+    for line, lab in zip(lines, _line_labels(lines, lang)):
         if lab:
             name, val, raw, bulleted = lab
             if name in fields:
@@ -352,9 +453,10 @@ def _items(value):
 
 
 # 작업 규칙 문장은 자리표시자가 아니므로 그 앞부분의 괄호만 쓴다
-TEMPLATE_PLACEHOLDERS = [re.escape(m.group(0))
-                         for t in (ph.TEMPLATE.split("작업 규칙:")[0], ph.TEMPLATE_EN.split("Work rules:")[0])
-                         for m in re.finditer(r"\([^)\n]*\)", t)]
+TEMPLATE_PLACEHOLDER_TEXTS = [m.group(0)
+                              for t in (ph.TEMPLATE.split("작업 규칙:")[0], ph.TEMPLATE_EN.split("Work rules:")[0])
+                              for m in re.finditer(r"\([^)\n]*\)", t)]
+TEMPLATE_PLACEHOLDERS = [re.escape(p) for p in TEMPLATE_PLACEHOLDER_TEXTS]
 
 
 def _is_placeholder(value):
@@ -498,6 +600,66 @@ def _path_candidates(item, root=None, inner_out=None):
     out = [LINE_TAIL_RE.sub("", c) for c in out]     # notes/search.py:12, a.py#L3-L9
     out = list(dict.fromkeys(c for c in out if c))
     out = [c for c in out if not any(o != c and o.startswith(c) and c.endswith("/") for o in out)]
+    if root:                                         # 있는 경로를 공백·+·~·비ASCII 글자에서 잘라 낸 조각은 뺀다
+        there = [c for c in out if _exists(root / c)]
+        out = [c for c in out if not any(o != c and _cut_from(c, o) for o in there)]
+    return out
+
+
+def _cut_from(frag, path):
+    """frag가 path 안에서 경로 정규식이 끊기는 글자(공백, +, ~, é 등) 바로 옆에 있는지 — 그 글자에서 잘린 조각이다"""
+    i = path.find(frag)
+    while i != -1:
+        edges = path[i - 1:i] + path[i + len(frag):i + len(frag) + 1]
+        if any(not re.match(r"[A-Za-z0-9_\-./]", ch) for ch in edges):
+            return True
+        i = path.find(frag, i + 1)
+    return False
+
+
+def _exists(p):
+    try:
+        return p.exists()
+    except (OSError, ValueError):
+        return False
+
+
+def _norm_rel(rel):
+    """ph.real_case와 견줄 수 있게: NFC, './'와 빈 구간·끝 슬래시를 뺀 경로"""
+    return unicodedata.normalize("NFC", "/".join(s for s in rel.split("/") if s not in ("", ".")))
+
+
+def _whole_item(item, root):
+    """(경로, 뗀 괄호 설명 목록) — 항목 전체가 경로 하나일 때. 아니면 (None, []).
+    표시·띄어 쓴 꼬리 괄호 설명·백틱을 뗀 항목이 저장소에 있으면 그것이 경로다
+    ("My App/main.swift", "C++/main.cpp" — 조각으로 나누지 않는다).
+    (새 파일) 표시가 있으면 파일 이름으로 끝나는 항목 전체가 새 경로다"""
+    rest, notes = UNVERIFIED_MARK.sub(" ", NEW_FILE_MARK.sub(" ", item)).strip(), []
+    m = re.search(r"\s+\(([^()]*)\)$", rest)
+    while m:
+        notes.append(m.group(1))
+        rest = rest[:m.start()].strip()
+        m = re.search(r"\s+\(([^()]*)\)$", rest)
+    rest = rest.replace("`", "").strip()
+    if not rest or len(rest) > ph.MAX_PATH_LEN or _outside(rest):
+        return None, []
+    if _exists(root / rest) and ph._inside(root, root / rest):
+        return rest, notes
+    if (NEW_FILE_MARK.search(item) and "." in Path(rest).name and rest.rsplit(".", 1)[-1].lower() in FILE_EXTS
+            and not re.search(r"\s[—–\-:]\s|[,;]", rest)):
+        return rest, notes
+    return None, []
+
+
+def _target_paths(target, root):
+    """대상 칸에서 저장소에 있는 경로 (검증 명령 후보를 찾을 하위 프로젝트를 정하려고)"""
+    out = []
+    for item in _items(target):
+        whole = _whole_item(item, root)[0]
+        if whole:
+            out += [whole] if _exists(root / whole) else []
+            continue
+        out += [x for m in ph.check_paths(" ".join(_path_candidates(item, root)), root) for x in m["found"]]
     return out
 
 
@@ -545,7 +707,12 @@ def check_target(target, root, lang="ko"):
             if not _glob_hit(g, root):
                 warnings.append(f"대상 '{g}'에 맞는 파일이 없습니다")
         inner = []
-        cands = _path_candidates(item, root, inner)
+        whole, notes = _whole_item(item, root)
+        if whole:                                # 괄호 설명 안의 경로는 전처럼 따로 확인한다
+            inner = [c for n in notes for c in _inner_paths(n, root).split() if c != whole]
+            cands = [whole] + inner
+        else:
+            cands = _path_candidates(item, root, inner)
         if not cands:
             continue
         any_path = True
@@ -556,16 +723,18 @@ def check_target(target, root, lang="ko"):
         if UNVERIFIED_MARK.search(item) or not cands:
             continue
         new_file = bool(NEW_FILE_MARK.search(item))
-        rows = ph.check_paths(" ".join(cands), root)
+        rows = ph.check_paths(" ".join(c for c in cands if c != whole), root)    # 항목 전체인 경로는 다시 쪼개지 않는다
         known = {m["mention"] for m in rows}
         for c in cands:                          # check_paths가 모양으로 못 알아본 이름(tests, .env)은 직접 확인
             if c not in known:
-                try:
-                    here = (root / c).exists()
-                except OSError:
-                    here = False
+                here = _exists(root / c)
                 rows.append({"mention": c, "exists": here, "found": [c] if here else []})
         for m in rows:
+            if m["exists"] and m["found"] == [m["mention"]]:
+                real = ph.real_case(root, m["mention"])
+                if real and _norm_rel(m["mention"]) != real.rstrip("/"):
+                    errors.append(f"대상 '{m['mention']}'의 대소문자가 실제와 다릅니다. 실제 이름은 '{real}'입니다 — 그대로 고치세요")
+                    continue
             if m["exists"] and "/" in m["mention"] and m["found"] != [m["mention"]]:
                 if new_file:                    # 같은 이름이 다른 곳에 있어도 새로 만드는 파일이면 그대로 둔다
                     continue
@@ -622,10 +791,8 @@ def _norm_cmd(cmd):
         if re.match(r"--(filter|dir|prefix|cwd|workspace)=", t):
             continue
         out.append(t)
-    if len(out) >= 2 and out[0] in JS_RUNNERS and out[1] == "run":
+    if len(out) >= 3 and out[0] in JS_RUNNERS and out[1] == "run":     # 'npm run'만 있으면 그대로 둔다
         out.pop(1)
-    if out[:1] == ["bun"] and len(out) >= 2 and out[1] == "test":
-        pass
     return " ".join(out)
 
 
@@ -648,18 +815,7 @@ def _script_commands(root, dirs):
     return cmds
 
 
-def _project_dirs(root, targets):
-    dirs = [root]
-    for t in targets:
-        p = root / t
-        cur = p if p.is_dir() else p.parent
-        while ph._inside(root, cur) and cur != root:
-            if any((cur / m).exists() for m in ph.PROJECT_MARKERS):
-                if cur not in dirs:
-                    dirs.append(cur)
-                break
-            cur = cur.parent
-    return dirs
+_project_dirs = ph.project_dirs          # detect_verify_commands와 같은 폴더를 본다
 
 
 def _cut_korean(p):
@@ -702,28 +858,44 @@ def _command_parts(value, root):
                     or re.search(r"[가-힣]", p.split()[0]):
                 continue
             if " " not in p and not p.startswith("./") and not p.endswith(".sh") and (
-                    (root / p).is_file() or ("." in p and p.rsplit(".", 1)[-1].lower() in FILE_EXTS)):
+                    _is_file(root / p) or ("." in p and p.rsplit(".", 1)[-1].lower() in FILE_EXTS)):
                 continue                                            # 명령이 아니라 파일 이름
             out.append((p, src))
     return out
 
 
+def _is_file(p):
+    """긴 이름(ENAMETOOLONG)·이상한 글자에도 죽지 않는 is_file"""
+    try:
+        return p.is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def _has_command(body, cmd):
+    """명령이 글에 낱말 경계로 있는지 ('./gradlew li'는 './gradlew lint'에 없는 것이다). 따옴표·괄호는 경계로 본다"""
+    return bool(cmd) and re.search(r"(?<![^\s\"'`(=])" + re.escape(cmd) + r"(?![^\s\"'`);,&|])", body) is not None
+
+
 def _source_ok(src, cmd, root):
-    """출처 파일이 저장소에 있고, 그 안에 명령이 있는지.
+    """출처 파일이 그 경로에 그대로(대소문자까지) 있고 저장소 안이며, 그 안에 명령이 있는지.
     Makefile은 타깃 이름, package.json은 scripts 키로도 확인한다"""
     if not src:
         return False, ""
     src = re.sub(r":\d+(-\d+)?$", "", src)                     # "ci.yml:10"
     cmd = re.sub(r"\s*[—\-]+\s*$", "", cmd).strip()
     p = root / src
-    if _outside(src) or not p.is_file():
-        found = ph._walk_find(root, Path(src).name)
-        if not found:
-            return False, f"출처 '{src}'이(가) 저장소에 없습니다"
-        p = root / found[0]
+    if _outside(src) or not _is_file(p) or ph.real_case(root, src) != _norm_rel(src):
+        name = Path(src).name
+        found = [f for f in ph._walk_find(root, name) or ph._walk_find(root, name, ignore_case=True) if _is_file(root / f)]
+        if found:
+            return False, f"출처 '{src}'은(는) 그 경로에 없습니다. 같은 이름의 파일: {', '.join(found)} — 출처 경로를 고치세요"
+        return False, f"출처 '{src}'이(가) 저장소에 없습니다"
+    if not ph._inside(root, p):
+        return False, f"출처 '{src}'은(는) 저장소 밖 파일을 가리킵니다"
     raw = ph._read(p)
     body = " ".join(raw.replace("\\\n", " ").split())          # 줄 이음(\) 정규화
-    if " ".join(cmd.split()) in body or _norm_cmd(cmd) in body:
+    if _has_command(body, " ".join(cmd.split())) or _has_command(body, _norm_cmd(cmd)):
         return True, ""
     toks = _norm_cmd(cmd).split()
     if p.name == "Makefile" and len(toks) >= 2 and toks[0] == "make":
@@ -760,10 +932,11 @@ def check_verify(verify, target, root, lang="ko"):
     warnings = []
     src_hint = "(source: 그 파일 경로)" if lang == "en" else "(출처: 그 파일 경로)"
     unv = "(needs check)" if lang == "en" else "(확인 필요)"
+    verify = ph.drop_long_words(verify)          # 200자가 넘는 덩어리(지어낸 긴 출처 등)는 경로가 아니다
     parts = _command_parts(verify, root)
     if UNVERIFIED_MARK.search(verify) and not parts:
         return [], []
-    targets = [x for m in ph.check_paths(" ".join(_path_candidates(target, root)), root) for x in m["found"]]
+    targets = _target_paths(target, root)
     dirs = _project_dirs(root, targets)
     known = [c["cmd"] for c in ph.detect_verify_commands(root, targets)] + _script_commands(root, dirs)
     known_norm = sorted({_norm_cmd(k) for k in known}, key=len, reverse=True)
@@ -781,13 +954,13 @@ def check_verify(verify, target, root, lang="ko"):
         exact = n in known_norm
         prefix = next((k for k in known_norm if n.startswith(k + " ")), None)
         first = n.split(" ")[0] if n else ""
-        script = ("/" in first or first.startswith(".")) and (root / first).is_file() and ph._inside(root, root / first)
+        script = ("/" in first or first.startswith(".")) and _is_file(root / first) and ph._inside(root, root / first)
         src_ok, src_msg = _source_ok(src, cmd, root)
         if exact or src_ok or (script and len(n.split()) == 1):
             continue
         if script and not prefix:
             prefix = first                        # "./gradlew 아무거나" → 스크립트 뒤 인자를 지어 붙인 것
-        if prefix:
+        if prefix and not src_msg:               # 붙인 출처가 틀렸으면 그것부터 알린다
             warnings.append(f"검증 명령 '{cmd}'은(는) 후보 '{prefix}' 뒤에 인자를 붙였습니다. "
                             f"SKILL.md 2단계대로 찾은 명령을 그대로 쓰거나, 인자가 저장소 문서에 있으면 출처를 붙이세요")
             continue
@@ -809,7 +982,7 @@ def _criteria_items(criteria):
     lines = [l.strip() for l in criteria.splitlines() if l.strip()]
     if not any(BULLET_RE.match(l) for l in lines):
         return lines
-    if (not BULLET_RE.match(lines[0]) and not CHECK_MARK_RE.search(lines[0])
+    if (not BULLET_RE.match(lines[0]) and not _check_mark(lines[0])
             and (re.search(r"[:：]$", lines[0]) or re.search(r"아래|다음|(?i:following|below)", lines[0]))):
         lines = lines[1:]                        # "아래 두 가지"처럼 목록을 소개하는 말은 기준이 아니다
     items = []
@@ -821,12 +994,18 @@ def _criteria_items(criteria):
     return [i for i in items if i]
 
 
+def _check_mark(item):
+    """낱말 바로 뒤가 아닌 마지막 '확인:' 표시 (없으면 None)"""
+    marks = [m for m in CHECK_MARK_RE.finditer(item) if not CHECK_MARK_AFTER_WORD_RE.search(item[:m.start()])]
+    return marks[-1] if marks else None
+
+
 def _split_check(item):
-    """(확인 앞부분, 확인 방법 또는 None). 첫 '확인:'에서 나눈다"""
-    m = CHECK_MARK_RE.search(item)
+    """(확인 앞부분, 확인 방법 또는 None). 마지막 '확인:' 표시에서 나눈다"""
+    m = _check_mark(item)
     if not m:
         return item, None
-    body = re.sub(r"[\s—\-→]+$", "", item[:m.start()]).strip()
+    body = re.sub(r"[\s—–‒―\-→⇒=>~|/·(\[:：]+$", "", item[:m.start()]).strip()
     return body, item[m.end():].strip()
 
 
@@ -839,7 +1018,7 @@ def check_criteria(criteria, lang="ko"):
     items = _criteria_items(criteria)
     pass_only = bool(items)
     for item in items:
-        left = [x for x in CRITERIA_PLACEHOLDERS if x in item]
+        left = [x for x in CRITERIA_PLACEHOLDERS if x in _strip_quotes(item)]     # 인용한 화면 문구는 빼고 본다
         if left or _is_placeholder(item):
             errors.append(f"완료 기준에 템플릿 자리표시자 '{left[0] if left else item}'가 남아 있습니다. 실제 내용으로 바꾸세요")
             pass_only = False
@@ -849,7 +1028,12 @@ def check_criteria(criteria, lang="ko"):
         pairs.append((body, how))
         is_pass = bool(PASS_RE.search(body))
         pass_only = pass_only and is_pass
-        if how is None and not is_pass:
+        word_mark = CHECK_MARK_RE.search(item) if how is None else None     # 낱말 바로 뒤라 표시로 보지 않은 '확인:'
+        if how is None and not is_pass and word_mark:
+            m_txt = re.sub(r"[*_]", "", word_mark.group(0)).strip()
+            errors.append(f"완료 기준 '{item}'에 확인 방법이 없습니다. '{m_txt}'이 낱말 바로 뒤에 있어 확인 표시로 보지 않았습니다. "
+                          f"확인 방법이면 '{m_txt}' 앞에 '—'를 넣고, 화면 이름이면 줄 끝에 '{mark}'을 붙이세요({kinds})")
+        elif how is None and not is_pass:
             errors.append(f"완료 기준 '{item}'에 확인 방법이 없습니다. 줄 끝에 '{mark}'을 붙여 무엇으로 확인할지 "
                           f"쓰세요({kinds})")
         elif how is not None and not how:
@@ -929,16 +1113,24 @@ def _norm_space(text):
     return " ".join(text.split())
 
 
+# 작업 규칙 비교에서 같은 글자로 보는 것 (모델이 바꿔 쓰기 쉬운 따옴표·가운뎃점)
+RULE_CHAR_MAP = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "・": "·", "•": "·", "‧": "·"})
+
+
+def _norm_rule(text):
+    return _norm_space(text.translate(RULE_CHAR_MAP))
+
+
 def check_rules(rules, lang="ko"):
     """작업 규칙 칸에 SKILL.md 형식의 여섯 문장(한국어 또는 영어 한 벌)이 모두 그대로 있는지. 줄을 더한 것은 괜찮다"""
-    have = {_norm_space(BULLET_RE.sub("", l)) for l in rules.splitlines() if l.strip()}
+    have = {_norm_rule(BULLET_RE.sub("", l)) for l in rules.splitlines() if l.strip()}
     sets = {"ko": ph.WORK_RULES, "en": ph.WORK_RULES_EN}
-    missing = {k: [r for r in v if _norm_space(r) not in have] for k, v in sets.items()}
+    missing = {k: [r for r in v if _norm_rule(r) not in have] for k, v in sets.items()}
     if not missing["ko"] or not missing["en"]:
         return []
     miss = missing[lang]
     where = "SKILL.md '영어 요청일 때' 형식" if lang == "en" else "SKILL.md 형식"
-    return [f"작업 규칙이 형식과 다릅니다(빠지거나 바뀐 줄 {len(miss)}개, 예: '{miss[0][:25]}…'). "
+    return [f"작업 규칙이 형식과 다릅니다(빠지거나 바뀐 줄 {len(miss)}개). 이 줄이 글자 그대로 없습니다: '{miss[0]}'. "
             f"{where}의 여섯 줄을 그대로 쓰세요"]
 
 
@@ -1037,18 +1229,30 @@ def _api_in_paths(api, files):
     return False
 
 
-def _in_repo(api, root, tail=False):
-    """주소가 저장소 추적 파일에 주소로 있으면 True, 없으면 False, git으로 알 수 없으면 None"""
+_RUN_CACHE = {}          # lint() 한 번 동안만 쓰는 값 (lint()가 시작할 때 비운다)
+
+
+def _in_repo(checks, root):
+    """{(주소, 뒤 구간 여부): 저장소 추적 파일에 주소로 있으면 True, 없으면 False}. git으로 알 수 없으면 None.
+    git grep은 모든 주소를 한 번에(-e a -e b …), git ls-files는 grep으로 못 찾은 것이 있을 때 한 번만 부른다"""
+    if not checks:
+        return {}
     spec = _git_pathspec(root)
-    lines = _git_out(["grep", "-F", "-h", "-I", "--no-color", "-e", api] + spec, root)
+    apis = list(dict.fromkeys(api for api, _ in checks))
+    lines = _git_out(["grep", "-F", "-h", "-I", "--no-color"] + [x for a in apis for x in ("-e", a)] + spec, root)
     if lines is None:
         return None
-    if any(_line_has_api(l, api, tail) for l in lines):
-        return True
-    files = _git_out(["ls-files"] + spec, root)
-    if files is None:
-        return None
-    return _api_in_paths(api, files)
+    found = {(api, tail): any(api in l and _line_has_api(l, api, tail) for l in lines) for api, tail in checks}
+    if not all(found.values()):
+        key = ("ls-files", str(root))
+        if key not in _RUN_CACHE:                        # 나눈 프롬프트가 여럿이어도 한 번의 점검에서 한 번만
+            _RUN_CACHE[key] = _git_out(["ls-files"] + spec, root)
+        files = _RUN_CACHE[key]
+        if files is None:
+            return None
+        for key in [k for k, v in found.items() if not v]:
+            found[key] = _api_in_paths(key[0], files)
+    return found
 
 
 def _api_groups(path):
@@ -1075,20 +1279,20 @@ def _api_groups(path):
 def _unknown_apis(text, root, request=""):
     """저장소에서 찾을 수 없는 'POST /orders' 모양의 주소. git이 없거나 저장소가 아니면 빈 목록.
     요청 원문에 있는 주소는 사용자가 말한 것이라 점검하지 않는다"""
-    out = []
+    wanted = {}                                          # 주소 표기 → [(고정 구간, 뒤 구간 여부)]
     for m in API_RE.finditer(text):
         path = m.group(2).rstrip(".:-")                                  # 문장 끝의 마침표 등은 뗀다
         label = f"{m.group(1)} {path}"
-        if label in out or path in request:
+        if label in wanted or path in request:
             continue
-        for n, api in enumerate(_api_groups(path)):    # 값이 들어가는 칸은 떼고, 앞뒤 고정 구간이 각각 주소로 있어야 한다
-            found = _in_repo(api, root, tail=n > 0)
-            if found is None:
-                return []                      # 이 점검은 건너뛴다
-            if not found:
-                out.append(label)
-                break
-    return out
+        if len(wanted) >= MAX_API_CHECKS:
+            break
+        # 값이 들어가는 칸은 떼고, 앞뒤 고정 구간이 각각 주소로 있어야 한다
+        wanted[label] = [(api, n > 0) for n, api in enumerate(_api_groups(path))]
+    found = _in_repo({c for checks in wanted.values() for c in checks}, root)
+    if found is None:
+        return []                              # 이 점검은 건너뛴다
+    return [label for label, checks in wanted.items() if not all(found[c] for c in checks)]
 
 
 # ─────────────────────────────────────────────────────────────
@@ -1111,6 +1315,15 @@ def lint_one(prompt, root):
             none = "none" if lang == "en" else "없음"
             errors.append(f"'{_disp(name, lang)}:' 칸이 비었거나 템플릿 자리표시자가 남아 있습니다"
                           + (f" (쓸 것이 없으면 '{none}'이라고 쓰세요)" if name in ("제약", "가정") else ""))
+    for name in REQUIRED + OPTIONAL:              # 실제 내용 옆에 남은 자리표시자 ("./gradlew test (실제로 돌릴 명령)")
+        value = f.get(name, "")
+        if name == "작업 규칙" or not value.strip() or _is_placeholder(value):
+            continue
+        plain = _strip_quotes(value)                 # 인용한 화면 문구('(결과 2)'라는 글자)는 자리표시자가 아니다
+        left = [p for p in TEMPLATE_PLACEHOLDER_TEXTS if p in plain
+                and not (name == "완료 기준" and p in CRITERIA_PLACEHOLDERS)]     # 완료 기준 점검이 따로 낸다
+        if left:
+            errors.append(f"'{_disp(name, lang)}:' 칸에 템플릿 자리표시자 '{left[0]}'가 남아 있습니다. 실제 내용으로 바꾸세요")
 
     goal = f.get("목표", "")
     if len(goal) > MAX_GOAL_LEN:
@@ -1194,7 +1407,7 @@ def lint_one(prompt, root):
     if constraint and not _is_placeholder(constraint) and not NONE_MARK.match(constraint):
         warnings += check_en_constraints(constraint, lang)
         for item in _items(constraint):
-            left = [x for x in CONSTRAINT_PLACEHOLDERS if x in item]
+            left = [x for x in CONSTRAINT_PLACEHOLDERS if x in _strip_quotes(item)]
             if left:
                 errors += [f"제약에 자리표시자 '{x}'가 남아 있습니다. 실제 문장으로 바꾸고, 쓸 것이 없으면 그 항목을 지우세요"
                            for x in left]
@@ -1209,7 +1422,7 @@ def lint_one(prompt, root):
 
     # 무엇을 할지 말하는 칸만 본다. 작업 규칙의 고정 문장("커밋·push…"), 저장소 규칙을 옮긴 제약("커밋 메시지는 한국어로"),
     # 파일 이름이 든 대상·참고("삭제 버튼"), 가정은 위험 작업 요청이 아니다 (평가 163회에서 이 △ 11번이 거의 이런 소음이었다)
-    danger = ph._matches(ph.DANGER_PATTERNS, "\n".join(f.get(k, "") for k in ("요청 원문", "목표", "완료 기준", "상황")))
+    danger = ph.danger_words("\n".join(f.get(k, "") for k in ("요청 원문", "목표", "완료 기준", "상황")))
     if danger:
         warnings.append(f"위험 작업 표현이 있습니다({', '.join(danger)}). 키워드 기준이므로, 그 작업을 실제로 "
                         f"실행하는 프롬프트일 때만 사용자에게 작업 이름을 들어 승인받으세요")
@@ -1222,22 +1435,53 @@ CLOSING = {"ko": "맞으면 이 프롬프트를 그대로 쓰시면 됩니다. �
            "en": "If this looks right, use the prompt as is. Tell me if I misunderstood anything."}
 # 사용자에게 점검 과정을 이야기하는 말 (규칙 4)
 PROCESS_RE = re.compile(r"(?<![A-Za-z])(lint|linter|prompt_lint|prompt_helper)(?![A-Za-z])|린트|보조\s*스크립트|"
-                        r"점검\s*(을|도|결과|했|해\s*보|통과)|\d\s*단계(?!\s*인증)|the\s+checker|ran\s+the\s+check", re.I)
-BLOCK_RE = re.compile(r"```[^\n]*\n(.*?)```", re.S)
+                        r"점검\s*(을|도|결과|했|해\s*(보|봤)|통과)|\d\s*단계(?!\s*인증)|the\s+checker|ran\s+the\s+check", re.I)
+# 코드 블록 울타리 (CommonMark): 세 개 이상의 ` 또는 ~. 같은 글자로, 연 길이 이상이어야 닫힌다
+FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 ANSWER_BLOCK_MIN_FIELDS = 3      # 서로 다른 칸이 이만큼 있는 코드 블록만 프롬프트로 본다 (사용자 로그 블록의 "Target: ES2020" 등은 아니다)
+
+
+def _fences(text):
+    """[(연 줄 번호, 닫은 줄 번호)] — 닫힌 블록만"""
+    lines = (text or "").split("\n")
+    out, i = [], 0
+    while i < len(lines):
+        m = FENCE_OPEN_RE.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        fence = m.group(1)
+        close = re.compile(r"^ {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}\s*$")
+        j = i + 1
+        while j < len(lines) and not close.match(lines[j]):
+            j += 1
+        if j == len(lines):              # 닫히지 않은 울타리는 블록으로 보지 않는다 (요청 원문에 붙여 넣은 로그의 ``` 등)
+            i += 1
+            continue
+        out.append((i, j))
+        i = j + 1
+    return lines, out
+
+
+def fenced_blocks(text):
+    """코드 블록 안의 글 목록"""
+    lines, spans = _fences(text)
+    return ["".join(l + "\n" for l in lines[a + 1:b]) for a, b in spans]
 
 
 def split_answer(text):
     """(프롬프트 글, 프롬프트 밖의 답 글 또는 None). 코드 블록 안에 칸이 있으면 그 블록만 프롬프트로 본다.
     코드 블록이 없거나 칸이 든 블록이 없으면 글 전체가 프롬프트다(답 점검 없음)"""
     blocks = []
-    for b in BLOCK_RE.findall(text or ""):
+    for b in fenced_blocks(text):
         lang = prompt_lang(b)
         if len({x[0] for x in (_label(l, lang) for l in b.splitlines()) if x}) >= ANSWER_BLOCK_MIN_FIELDS:
             blocks.append(b)
     if not blocks:
         return text, None
-    outside = BLOCK_RE.sub("\n", text)
+    lines, spans = _fences(text)
+    inside = {k for a, b in spans for k in range(a, min(b, len(lines) - 1) + 1)}
+    outside = "\n".join("" if k in inside else l for k, l in enumerate(lines))
     return "\n".join(blocks), (outside if outside.strip() else None)
 
 
@@ -1324,6 +1568,7 @@ def question_to_text(warnings, lang="ko"):
 def lint(text, root):
     """프롬프트만 넣어도 되고, 보여 줄 답 전체(프롬프트는 코드 블록 안)를 넣으면 프롬프트 밖의 말도 점검한다"""
     root = Path(root).resolve()
+    _RUN_CACHE.clear()
     prompt_text, outside = split_answer(text)
     prompts = [lint_one(p, root) for p in split_prompts(prompt_text)]
     answer = check_answer(outside, prompts[0]["lang"], prompts[0]["fields"].get("요청 원문", "")) if outside and prompts else []
@@ -1361,6 +1606,15 @@ def to_text(result):
 
 
 def main(argv):
+    try:
+        return _main(argv)
+    except Exception as e:                     # 예상 못 한 오류가 '✗ 있음'(1)으로 읽히지 않게 3으로 끝낸다
+        print(f"점검을 실행하지 못했습니다(내부 오류: {type(e).__name__}). "
+              f"SKILL.md 4단계 '내보내기 전 점검'의 '점검기가 없으면' 목록으로 직접 확인하세요")
+        return 3
+
+
+def _main(argv):
     args = list(argv[1:])
     if args and args[0] in ("-h", "--help"):
         print(__doc__)
@@ -1368,6 +1622,17 @@ def main(argv):
     for stream in (sys.stdout, sys.stderr):    # 로캘이 UTF-8이 아니어도 한글 출력에서 죽지 않게
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+    # 같은 폴더의 prompt_helper.py와 버전이 다르면 먼저 알린다 (환경 변수 확인은 helper의 버전을 쓰므로 이 경우 틀린 말을 한다)
+    if SKILL_VERSION != getattr(ph, "SKILL_VERSION", None):
+        helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompt_helper.py")
+        mismatch = (f"{os.path.abspath(__file__)}은(는) 버전 {SKILL_VERSION}인데 {helper}는 버전 "
+                    f"{getattr(ph, 'SKILL_VERSION', '(없음)')}입니다 — 두 스크립트가 서로 다른 설치본에서 왔습니다. 이 점검은 건너뛰고 "
+                    f"SKILL.md의 직접 점검 목록으로 확인하세요. SKILL.md와 스크립트를 같은 버전으로 다시 설치하면 고쳐집니다")
+    else:
+        mismatch = ph.version_mismatch(__file__)
+    if mismatch:
+        print(mismatch)
+        return 3
     as_json = "--json" in args
     question = "--question" in args
     args = [a for a in args if a not in ("--json", "--question")]

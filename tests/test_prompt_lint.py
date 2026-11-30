@@ -25,6 +25,14 @@ SCRIPT = str(SKILL_DIR / "prompt_lint.py")
 SKILL_MD = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
 ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
 
+
+def block_env(home):
+    """SKILL.md 셸 조각을 돌릴 환경. HOME은 임시 폴더로 돌리고 CLAUDE_SKILL_DIR은 뺀다.
+    그러지 않으면 개발자 홈에 설치된 스킬이 테스트용 사본 대신 실행된다"""
+    env = {k: v for k, v in ENV.items() if k != "CLAUDE_SKILL_DIR"}
+    env["HOME"] = str(home)
+    return env
+
 # SKILL.md 예시와 같은 저장소 모양
 EXAMPLE_REPO = {
     "app/src/main/java/com/example/auth/LoginViewModel.kt": "",
@@ -1143,7 +1151,8 @@ class ReviewFixes2(unittest.TestCase):
                 dst.mkdir(parents=True)
                 for f in ("prompt_helper.py", "prompt_lint.py"):
                     (dst / f).write_text((SKILL_DIR / f).read_text(encoding="utf-8"), encoding="utf-8")
-                p = subprocess.run(["bash", "-c", cmd], cwd=root, capture_output=True, text=True, timeout=30, env=ENV)
+                p = subprocess.run(["bash", "-c", cmd], cwd=root, capture_output=True, text=True, timeout=30,
+                                   env=block_env(root / "no-home"))
                 self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertIn("질문 점검", p.stdout)
 
@@ -1338,7 +1347,7 @@ class SkillContract(unittest.TestCase):
             for shell in ("bash", "zsh"):
                 with self.subTest(shell=shell):
                     p = subprocess.run([shell, "-c", cmd], cwd=root / "docs", capture_output=True,
-                                       text=True, timeout=30, env=ENV)
+                                       text=True, timeout=30, env=block_env(root / "no-home"))
                     self.assertEqual(p.returncode, 0, p.stderr)
                     self.assertIn("판정: 통과", p.stdout)
 
@@ -1348,7 +1357,7 @@ class SkillContract(unittest.TestCase):
         with d:
             for b in bash_blocks:
                 p = subprocess.run(["bash", "-c", b], cwd=root, capture_output=True, text=True,
-                                   timeout=30, env={**ENV, "HOME": str(root)})
+                                   timeout=30, env=block_env(root))
                 self.assertIn("없음", p.stdout)
 
 

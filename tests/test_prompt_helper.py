@@ -6,6 +6,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,14 @@ import prompt_helper as ph  # noqa: E402
 SCRIPT = str(SKILL_DIR / "prompt_helper.py")
 SKILL_MD = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
 ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def block_env(home):
+    """SKILL.md 셸 조각을 돌릴 환경. HOME은 임시 폴더로 돌리고 CLAUDE_SKILL_DIR은 뺀다.
+    그러지 않으면 개발자 홈에 설치된 스킬이 테스트용 사본 대신 실행된다"""
+    env = {k: v for k, v in ENV.items() if k != "CLAUDE_SKILL_DIR"}
+    env["HOME"] = str(home)
+    return env
 
 
 def make_repo(files, git=True):
@@ -484,18 +493,24 @@ class SkillContract(unittest.TestCase):
             for rule in ph.WORK_RULES:
                 self.assertIn("  - " + rule, b)
 
-    def test_find_uses_quit(self):
-        # 첫 결과에서 멈춘다 (| head -1은 find가 끝까지 돈다)
+    def test_lookup_has_no_find(self):
+        # 저장소를 find로 뒤지면 저장소 아무 곳(docs/skills/prompt-builder/…)에 심은 파일이 실행되고, 홈 폴더 탐색은 몇 초 걸린다
+        blocks = re.findall(r"```bash\n(.*?)```", SKILL_MD, re.S)
+        self.assertEqual(len(blocks), 3)
+        for b in blocks:
+            self.assertNotRegex(b, r"(?<![A-Za-z])find(?![A-Za-z])")
+            self.assertIn("${CLAUDE_SKILL_DIR}", b)
+
+    def test_skill_version_matches_scripts(self):
         for b in re.findall(r"```bash\n(.*?)```", SKILL_MD, re.S):
-            self.assertIn("-print -quit", b)
-            self.assertNotIn("head -1", b)
+            self.assertEqual(re.findall(r"PROMPT_BUILDER_SKILL_VERSION=(\S+)", b), [str(ph.SKILL_VERSION)])
 
     def test_output_labels_documented(self):
         for label in ph.LABELS:
             self.assertIn(label, SKILL_MD, f"SKILL.md 1단계 표에 '{label}' 줄 설명이 없음")
 
     def test_skill_danger_list_caught_by_script(self):
-        # SKILL.md 4단계 위험 작업 목록의 단어를 스크립트도 잡아야 한다
+        # SKILL.md 5단계 6번 위험 작업 목록의 단어를 스크립트도 잡아야 한다
         for word in ["push", "force", "reset --hard", "rm -rf", "커밋", "PR", "머지", "배포",
                      "릴리스", "publish", "production", "삭제", "drop", "truncate", "마이그레이션"]:
             with self.subTest(word=word):
@@ -526,10 +541,205 @@ class SkillContract(unittest.TestCase):
             dst.mkdir(parents=True)
             (dst / "prompt_helper.py").write_text(Path(SCRIPT).read_text(encoding="utf-8"), encoding="utf-8")
             p = subprocess.run(["bash", "-c", cmd], cwd=root / "src", capture_output=True, text=True,
-                               timeout=30, env=ENV)
+                               timeout=30, env=block_env(root / "no-home"))
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn("src/Login.kt", p.stdout)
             self.assertIn("위험 작업 표현: push", p.stdout)
+
+
+class SkillScriptLookup(unittest.TestCase):
+    """SKILL.md 셸 조각이 스크립트를 정해진 곳에서만, 정해진 순서로 찾는지 bash·zsh·sh로 실제로 돌려 본다.
+    순서: ${CLAUDE_SKILL_DIR} → 홈의 점 폴더·~/.config/* 아래 skills/ → 저장소 최상위 점 폴더 아래 skills/.
+    홈과 저장소에서는 0열에 'SKILL_VERSION = 버전' 줄이 든 스크립트만 고른다 (다른 버전 설치본은 건너뛴다)"""
+
+    NAMES = ("prompt_helper.py", "prompt_lint.py")
+    SHELLS = ("bash", "zsh", "sh")
+
+    def setUp(self):
+        for shell in self.SHELLS:                # 둘 다 있어야 한다 (CI는 리눅스에 zsh를 설치한다)
+            self.assertTrue(shutil.which(shell), f"{shell}이 없습니다")
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name).resolve()
+        self.home, self.repo = base / "home", base / "repo"
+        self.home.mkdir()
+        (self.repo / "src").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
+        self.blocks = re.findall(r"```bash\n(.*?)```", SKILL_MD, re.S)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def plant(self, folder, label, direct=False, version=ph.SKILL_VERSION, eol="\n"):
+        """folder/skills/prompt-builder/(direct면 folder/)에 자기 이름표만 찍는 가짜 스크립트 두 개를 둔다.
+        version이 None이면 버전 줄이 없는 예전 설치본이다. eol은 버전 줄의 끝(CRLF, 뒤 공백 확인용)"""
+        d = folder if direct else folder / "skills" / "prompt-builder"
+        d.mkdir(parents=True)
+        head = "" if version is None else f"SKILL_VERSION = {version}{eol}"
+        for n in self.NAMES:
+            with open(str(d / n), "w", encoding="utf-8", newline="") as fh:
+                fh.write(f"{head}print('FROM:{label}')\n")
+        return d
+
+    def run_blocks(self, skill_dir=None):
+        out = []
+        env = block_env(self.home)
+        if skill_dir:
+            env["CLAUDE_SKILL_DIR"] = str(skill_dir)
+        for shell in self.SHELLS:
+            for b in self.blocks:
+                p = subprocess.run([shell, "-c", b], cwd=self.repo / "src", capture_output=True, text=True,
+                                   timeout=30, env=env)
+                out.append((shell, p))
+        return out
+
+    def assert_all(self, expected, skill_dir=None):
+        for shell, p in self.run_blocks(skill_dir):
+            with self.subTest(shell=shell):
+                self.assertIn(expected, p.stdout, p.stderr)
+                self.assertEqual(len(re.findall("FROM:", p.stdout)), 0 if expected == "없음" else 1)
+
+    def test_nothing_installed(self):
+        self.assert_all("없음")
+
+    def test_home_install(self):
+        self.plant(self.home / ".claude", "home")
+        self.assert_all("FROM:home")
+
+    def test_xdg_install(self):
+        self.plant(self.home / ".config" / "x", "xdg")
+        self.assert_all("FROM:xdg")
+
+    def test_repo_install(self):
+        self.plant(self.repo / ".agents", "repo")
+        self.assert_all("FROM:repo")
+
+    def test_home_wins_over_repo(self):
+        self.plant(self.home / ".claude", "home")
+        self.plant(self.repo / ".agents", "repo")
+        self.assert_all("FROM:home")
+
+    def test_planted_script_deep_in_repo_is_not_run(self):
+        self.plant(self.repo / "docs", "planted")
+        self.plant(self.repo / "src" / ".agents", "nested")      # 최상위가 아닌 점 폴더도 보지 않는다
+        self.assert_all("없음")
+
+    def test_claude_skill_dir_wins(self):
+        self.plant(self.home / ".claude", "home")
+        self.plant(self.repo / ".agents", "repo")
+        d = self.plant(self.home / "elsewhere" / "prompt-builder", "skilldir", direct=True)
+        self.assert_all("FROM:skilldir", skill_dir=d)
+
+    def test_stale_copy_does_not_shadow_current(self):
+        # 알파벳순으로 앞선 ~/.agents의 예전 설치본(버전 줄 없음)이 ~/.claude의 현재 설치본을 가리지 않는다
+        self.plant(self.home / ".agents", "stale", version=None)
+        self.plant(self.home / ".claude", "current")
+        self.assert_all("FROM:current")
+
+    def test_only_stale_copy_is_not_run(self):
+        self.plant(self.home / ".agents", "stale", version=None)
+        self.plant(self.repo / ".agents", "stale-repo", version=None)
+        self.assert_all("없음")
+
+    def test_crlf_and_trailing_space_copies_are_found(self):
+        for eol in ("\r\n", "  \n", "\t\r\n"):
+            with self.subTest(eol=repr(eol)):
+                self.tearDown()
+                self.setUp()
+                self.plant(self.home / ".claude", "current", eol=eol)
+                self.assert_all("FROM:current")
+
+    def test_longer_version_number_is_skipped(self):
+        self.plant(self.home / ".agents", "v20", version=int("%d0" % ph.SKILL_VERSION))
+        self.plant(self.repo / ".agents", "repo")
+        self.assert_all("FROM:repo")
+
+    def test_other_version_is_skipped(self):
+        self.plant(self.home / ".agents", "old", version=ph.SKILL_VERSION - 1)
+        self.plant(self.home / ".claude", "new", version=ph.SKILL_VERSION + 1)
+        self.plant(self.repo / ".agents", "repo")
+        self.assert_all("FROM:repo")
+
+    def test_version_numbers_agree(self):
+        # 찾는 줄의 숫자, 넘기는 환경 변수, 두 스크립트의 SKILL_VERSION 줄이 모두 같다
+        blocks = self.blocks
+        self.assertEqual(len(blocks), 3)
+        for b in blocks:
+            self.assertEqual(re.findall(r"grep -ls '\^SKILL_VERSION = (\d+)\[\[:space:\]\]\*\$'", b),
+                             [str(ph.SKILL_VERSION)] * 2)
+            self.assertEqual(re.findall(r"PROMPT_BUILDER_SKILL_VERSION=(\S+)", b), [str(ph.SKILL_VERSION)])
+            self.assertNotRegex(b, r"(?<![\w-])ls ")
+        for n in self.NAMES:
+            src = (SKILL_DIR / n).read_text(encoding="utf-8")
+            self.assertEqual(re.findall(r"^SKILL_VERSION = (\d+)$", src, re.M), [str(ph.SKILL_VERSION)], n)
+
+    def test_version_mismatch_in_skill_dir_exits_3(self):
+        # ${CLAUDE_SKILL_DIR}는 버전 줄로 고르지 않으므로, 다른 버전 사본은 환경 변수 확인이 3으로 끝낸다
+        d = self.home / "elsewhere" / "prompt-builder"
+        d.mkdir(parents=True)
+        for n in self.NAMES:
+            src = (SKILL_DIR / n).read_text(encoding="utf-8")
+            src = src.replace("SKILL_VERSION = %d\n" % ph.SKILL_VERSION, "SKILL_VERSION = 1\n", 1)
+            (d / n).write_text(src, encoding="utf-8")
+        for shell, p in self.run_blocks(skill_dir=d):
+            with self.subTest(shell=shell):
+                self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+                lines = p.stdout.strip().splitlines()
+                self.assertEqual(len(lines), 1, p.stdout)
+                self.assertIn("버전 1인데 SKILL.md는 버전 %d을 기대합니다" % ph.SKILL_VERSION, lines[0])
+                self.assertIn(str(d), lines[0])
+                self.assertIn("다시 설치", lines[0])
+
+    def test_lint_with_other_helper_exits_3(self):
+        # 같은 폴더의 prompt_helper.py가 다른 버전이면 lint는 점검하지 않고 한 줄을 낸 뒤 3으로 끝낸다
+        d = self.home / ".claude" / "skills" / "prompt-builder"
+        d.mkdir(parents=True)
+        for n in self.NAMES:
+            src = (SKILL_DIR / n).read_text(encoding="utf-8")
+            if n == "prompt_helper.py":
+                src = src.replace("SKILL_VERSION = %d\n" % ph.SKILL_VERSION, "SKILL_VERSION = 1\n", 1)
+            (d / n).write_text(src, encoding="utf-8")
+        p = subprocess.run([sys.executable, str(d / "prompt_lint.py"), "--question"], input="어느 화면인가요?",
+                           capture_output=True, text=True, timeout=30, env=block_env(self.home))
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        lines = p.stdout.strip().splitlines()
+        self.assertEqual(len(lines), 1, p.stdout)
+        self.assertIn("prompt_helper.py는 버전 1입니다", lines[0])
+        self.assertIn(str(d), lines[0])
+        self.assertIn("다시 설치", lines[0])
+        for shell, p in self.run_blocks():           # 셸 조각은 다른 버전 helper를 고르지 않고, 고른 lint는 3으로 끝난다
+            with self.subTest(shell=shell):
+                if "--question" in p.args[-1] or "prompt_lint.py" in p.args[-1]:
+                    self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+                    lines = p.stdout.strip().splitlines()
+                    self.assertEqual(len(lines), 1, p.stdout)
+                    # 환경 변수(SKILL.md 버전)가 있어도 lint 버전을 helper 버전으로 잘못 말하지 않는다
+                    self.assertIn("prompt_lint.py은(는) 버전 %d" % ph.SKILL_VERSION, lines[0])
+                    self.assertIn("prompt_helper.py는 버전 1", lines[0])
+                    self.assertIn("서로 다른 설치본", lines[0])
+                    self.assertNotIn("SKILL.md는 버전", lines[0])
+                else:
+                    self.assertIn("prompt_helper.py 없음", p.stdout)
+
+
+class VersionHandshake(unittest.TestCase):
+    def test_unset_env_skips_check(self):
+        env = {k: v for k, v in ENV.items() if k != "PROMPT_BUILDER_SKILL_VERSION"}
+        p = subprocess.run([sys.executable, SCRIPT, "template"], capture_output=True, text=True, timeout=30, env=env)
+        self.assertEqual(p.returncode, 0)
+
+    def test_matching_and_mismatching_env(self):
+        ok = {**ENV, "PROMPT_BUILDER_SKILL_VERSION": str(ph.SKILL_VERSION)}
+        p = subprocess.run([sys.executable, SCRIPT, "template"], capture_output=True, text=True, timeout=30, env=ok)
+        self.assertEqual(p.returncode, 0)
+        bad = {**ENV, "PROMPT_BUILDER_SKILL_VERSION": str(ph.SKILL_VERSION + 1)}
+        for script in (SCRIPT, str(SKILL_DIR / "prompt_lint.py")):
+            with self.subTest(script=script):
+                p = subprocess.run([sys.executable, script, "--question"] if "lint" in script else
+                                   [sys.executable, script, "template"],
+                                   input="어느 화면인가요?", capture_output=True, text=True, timeout=30, env=bad)
+                self.assertEqual(p.returncode, 3)
+                self.assertEqual(len(p.stdout.strip().splitlines()), 1)
+                self.assertIn(script, p.stdout)
 
 
 if __name__ == "__main__":
