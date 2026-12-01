@@ -64,6 +64,7 @@ REQUESTS = {
     "g6": "마감 며칠 남았는지가 하루씩 틀려",
     "g7": "the todo filter is wrong",
     "g8": "이거 왜 이래?",
+    "g9": "검색해도 안 나와",      # 2026-12-01 추가: 같은 말로 설명되는 곳이 둘(앞 글자로만 찾음 / 대소문자를 가림)
 }
 
 GIT = ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.com"]

@@ -201,7 +201,8 @@ class NoEvalContamination(unittest.TestCase):
     2026-11-25에 SKILL.md 예시에 평가 사례 문장("할 일 20개를 동기화해도…")을 넣었다가 회귀 확인이 그 문장을 베낀 일이 있었다"""
 
     EVAL_WORDS = ["장바구니", "상품", "결제", "동기화", "할 일 목록", "다크 모드", "마감", "주문 내역",
-                  "cartTotal", "formatDate", "filterTodos", "daysLeft", "syncAll", "shop/", "src/cart", "src/todos"]
+                  "cartTotal", "formatDate", "filterTodos", "daysLeft", "syncAll", "shop/", "src/cart", "src/todos",
+                  "지출", "가계부", "월별 합계", "monthlyTotal", "formatAmount", "filterByCategory", "src/report", "src/entry"]
 
     def test_skill_and_lint_messages_have_no_eval_content(self):
         from test_prompt_lint import SKILL_MD

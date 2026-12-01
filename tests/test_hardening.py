@@ -614,5 +614,97 @@ class F19DecomposedHangulOnDisk(unittest.TestCase):
         self.assertEqual([(m["mention"], m["exists"], m["found"]) for m in rows], [("문서/설치.md", True, ["문서/설치.md"])])
 
 
+class G20InventedExampleInSituation(Base):
+    """상황에 사용자가 말하지 않은 날짜·금액 예를 지어 넣으면 △ (평가에서 '3월에 주문한 것이 2월로 보인다'가 나옴)"""
+
+    SIT = "상황: 로그인 화면에서 비밀번호를 틀리게 넣으면 앱이 꺼진다. 틀려도 앱이 꺼지지 않고 다시 입력할 수 있어야 한다."
+
+    def made_up(self, text):
+        return [w for w in self.warnings(text) if "없는 예입니다" in w or "not in" in w]
+
+    def with_situation(self, sit, request=None):
+        text = GOOD.replace(self.SIT, "상황: " + sit)
+        if request is not None:
+            text = text.replace("요청 원문: 비밀번호 틀리면 앱이 꺼져", "요청 원문: " + request)
+        return text
+
+    def test_months_warn_once_with_the_tokens(self):
+        got = self.made_up(self.with_situation("3월에 주문한 것이 2월로 보인다", "날짜가 이상하게 보여"))
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("'3월'", got[0])
+        self.assertIn("'2월'", got[0])
+
+    def test_amounts_warn_unless_the_request_has_them(self):
+        sit = "목록에 12,000원이 1,200원으로 보인다"
+        self.assertEqual(len(self.made_up(self.with_situation(sit, "금액이 이상하게 보여"))), 1)
+        self.assertEqual(self.made_up(self.with_situation(sit, "금액이 이상하게 보여 / 12000원 넣었는데 1,200원으로 나와요")), [])
+
+    def test_at_most_three_are_listed(self):
+        got = self.made_up(self.with_situation("1월 2월 3월 4월 5월이 보인다", "날짜가 이상해"))
+        self.assertEqual(len(got), 1)
+        self.assertNotIn("'4월'", got[0])
+
+    def test_small_counts_and_quoted_labels_do_not_warn(self):
+        self.assertEqual(self.made_up(self.with_situation("물건이 1개일 때 2번 눌러도 3명에게 보인다", "이상해")), [])
+        self.assertEqual(self.made_up(self.with_situation("화면에 '3월 정산'이라는 이름이 보인다", "이상해")), [])
+        self.assertEqual(self.made_up(self.with_situation("작업에 2시간이 걸린다", "이상해")), [])
+
+    def test_english_months_and_dollars_warn(self):
+        sit = "On the login screen, entering a wrong password closes the app. It should stay open so the user can try again."
+        for ex in ("an order from March 3 shows", "a $5 charge shows", "a total of 40% shows"):
+            with self.subTest(ex=ex):
+                got = [w for w in self.one(GOOD_EN.replace(sit, sit + " For example " + ex + "."))["warnings"] if "not in" in w or "없는 예" in w]
+                self.assertEqual(len(got), 1, got)
+                self.assertIn("Situation", got[0])
+
+    def test_good_prompts_stay_clean(self):
+        for text in (GOOD, GOOD_EN):
+            r = self.one(text)
+            self.assertEqual((r["errors"], r["warnings"]), ([], []))
+
+
+class G21ManualCheckReadsCode(Base):
+    """'사람이 직접' 확인에 코드 읽기를 쓰면 개발 도구와 같은 △"""
+
+    def dev_warn(self, how, en=False):
+        if en:
+            r = self.one(GOOD_EN.replace(EN_LINE, f"  - Entering a wrong password keeps the app open — check: manual — {how}"))
+        else:
+            r = self.one(GOOD.replace(KO_LINE, f"  - 잘못된 비밀번호로 로그인해도 앱이 종료되지 않는다 — 확인: 사람이 직접 — {how}"))
+        return [w for w in r["warnings"] if "개발 도구" in w]
+
+    def test_code_reading_phrasings_warn(self):
+        for how in ("고친 코드를 본다", "바뀐 코드를 확인한다", "코드를 읽는다", "코드를 살펴본다", "소스를 본다", "코드를 봄"):
+            with self.subTest(how=how):
+                self.assertEqual(len(self.dev_warn(how)), 1)
+
+    def test_english_code_reading_warns(self):
+        for how in ("look at the code", "review the diff", "inspect the source", "check the code"):
+            with self.subTest(how=how):
+                self.assertEqual(len(self.dev_warn(how, en=True)), 1)
+
+    def test_screen_check_does_not_warn(self):
+        self.assertEqual(self.dev_warn("긴 글을 넣고 메모 쓰기 화면을 열어 본다"), [])
+        self.assertEqual(self.dev_warn("open the notes screen and type a long text", en=True), [])
+
+
+
+class G22NoNarrationReminder(Base):
+    """점검이 통과했을 때의 끝 안내: 답 앞에 붙이지 말아야 할 말의 예를 답의 언어로 든다
+    (영어 답 앞에 "The lint passed. Let me review the situation field …"가 붙은 일이 있었다)"""
+
+    def test_korean_prompt_gets_korean_examples(self):
+        out = pl.to_text(pl.lint(GOOD, self.root))
+        self.assertIn("'경고에 따라 …하겠습니다'", out)
+        self.assertNotIn("The lint passed", out)
+        self.assertIn("점검이 통과했다는 말", out)
+
+    def test_english_prompt_gets_english_examples(self):
+        out = pl.to_text(pl.lint(GOOD_EN, self.root))
+        self.assertIn("'The lint passed'", out)
+        self.assertIn("'Let me review …'", out)
+        self.assertIn("첫 줄은 'Here's what I understood'", out)
+
+
 if __name__ == "__main__":
     unittest.main()

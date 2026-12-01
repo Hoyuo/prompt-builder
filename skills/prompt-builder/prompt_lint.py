@@ -208,7 +208,21 @@ def _has_test_path(target):
     return False
 # "사람이 직접" 확인은 사용자가 화면에서 할 수 있는 일이어야 한다 — 개발 도구를 쓰게 하면 △
 DEV_TOOL_RE = re.compile(r"개발자\s*도구|네트워크\s*탭|devtools|network\s*tab|curl|(코드|소스)(을|를)?\s*열어|소스\s*파일|"
-                         r"파일을\s*열어[^\n]*(코드|함수|선언|변수)|open\s+the\s+(code|source)|read\s+the\s+code", re.I)
+                         r"파일을\s*열어[^\n]*(코드|함수|선언|변수)|open\s+the\s+(code|source)|read\s+the\s+code|"
+                         r"(코드|소스)(을|를)?\s*(보|본|봄|봅|읽|확인|살펴)|(고친|바뀐|수정한|변경한)\s*(코드|소스)|"
+                         r"(look\s+at|review|inspect|check)\s+(the\s+)?(code|diff|source)", re.I)
+
+# 상황 칸에 사용자가 말하지 않은 예(날짜·금액)를 지어 넣은 것. "1개"·"2번" 같은 작은 수는 조건 설명이라 보지 않는다
+_MONTHS = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+SPECIFIC_RE = re.compile(
+    r"(?<![A-Za-z0-9.,])\d[\d,]*(?:\.\d+)?\s*(?:월|일|년|원|달러|시(?!간)|분(?![기량명야리석류위모노배할])|초|%|퍼센트)"
+    r"|\$\s?\d[\d,]*(?:\.\d+)?"
+    r"|(?<![A-Za-z])" + _MONTHS + r"\.?\s+\d{1,4}(?:st|nd|rd|th)?(?!\d)")
+
+
+def _specifics(text):
+    """날짜·금액 꼴 낱말을 {정규화한 꼴: 적힌 그대로} (공백·천 단위 쉼표 없이, 영문은 소문자)"""
+    return {re.sub(r"[\s,]", "", m.group(0)).lower(): m.group(0).strip() for m in SPECIFIC_RE.finditer(text)}
 
 # 상황 칸의 코드 표기 (상황은 사용자가 쓰는 말로 쓴다). 따옴표 안 화면 문구는 빼고 본다.
 # 한글도 \w에 들므로 영문·숫자로만 본다 ("대문자/소문자", "검색(" 같은 말이 걸리지 않게)
@@ -1382,6 +1396,15 @@ def lint_one(prompt, root):
         if terms:
             warnings.append(f"상황에 개발 용어({', '.join(terms)})가 있습니다. 화면에서 보이는 일로 바꾸세요")
 
+        if f.get("요청 원문", "").strip():
+            asked = _specifics(f["요청 원문"])
+            made_up = [raw for key, raw in _specifics(_strip_quotes(situation)).items() if key not in asked]
+            if made_up:
+                shown = ", ".join(repr(x) for x in made_up[:3])
+                warnings.append(f"{_disp('상황', lang)}의 {shown}은(는) {_disp('요청 원문', lang)}에 없는 예입니다. 사용자가 말한 것이 아니면 "
+                                f"{_disp('상황', lang)}에서 빼고, 확인에 쓸 예는 {_disp('완료 기준', lang)}에 쓰면서 "
+                                f"{_disp('가정', lang)}에도 적으세요")
+
     in_request = {m.group(0).lower() for m in SERVER_TERM_RE.finditer(f.get("요청 원문", ""))}
     seen_terms, seen_fields = [], []
     for name, value in (("상황", f.get("상황", "")), ("목표", goal), ("완료 기준", "\n".join(bodies)),
@@ -1598,8 +1621,11 @@ def to_text(result):
     else:
         out.append(f"→ 점검 끝. 보내기 전에 상황 칸을 한 번 더 읽으세요. 사용자가 말하지 않았는데 코드를 읽고 짐작한 증상"
                    f"(화면이 멈춘다, 많을수록 느리다 등)이 사실처럼 들어 있으면 가정으로 옮깁니다")
+        # 영어 답에서는 영어로 된 군말이 나온다 ("The lint passed. Let me review the situation field …" — 2026-12-01 평가)
+        said = ("'The lint passed', 'Let me review …', 'I moved … to assumptions'" if words is PHRASES["en"]
+                else "'경고에 따라 …하겠습니다', '…를 뺐습니다'")
         out.append(f"→ 고칠 것이 있으면 말없이 고친 답을 바로 쓰세요. 다음 글의 첫 줄은 '{words['understood']}'입니다. "
-                   f"그 앞에 '경고에 따라 …하겠습니다', '…를 뺐습니다' 같은 말을 한 줄도 쓰지 않습니다")
+                   f"그 앞에 {said} 같은 말을 한 줄도 쓰지 않습니다. 점검이 통과했다는 말, 상황을 다시 읽고 옮겼다는 말도 쓰지 않습니다")
     if any(w.startswith("검증") for r in result["prompts"] for w in r["warnings"]):
         out.append(f"→ '검증'으로 시작하는 △를 고치지 못했으면 무엇을 확인하지 못했는지를 답의 '{words['unverified']}'에 평소 말로 쓰세요")
     return "\n".join(out)
