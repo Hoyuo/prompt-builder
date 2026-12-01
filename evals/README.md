@@ -15,6 +15,7 @@ README의 "평가 결과"를 다시 만들어 볼 수 있게, 그때 쓴 도구�
 ```bash
 export EVAL_MODEL=claude-opus-4-6      # 평가할 모델. 꼭 지정해야 합니다 (기본값 없음)
 export EVAL_DIR=$PWD/evals/.work       # 작업 폴더. 생략하면 ./evals/.work (git이 무시합니다)
+export EVAL_EFFORT=low                 # 선택. 실행 강도(low, medium, high, xhigh, max). 생략하면 모델의 기본값
 ```
 
 작업 폴더의 상위 폴더에 `AGENTS.md`나 `CLAUDE.md`가 있으면(예: 홈 폴더에 둔 개인 지시 파일) 평가용 세션이 그 파일도 읽을 수 있습니다. "묻지 말고 진행하라" 같은 지시가 섞이면 스킬이 되묻는 행동이 달라져 결과가 흐려집니다. 그런 파일이 있으면 `EVAL_DIR`을 그 바깥으로 지정하세요(예: `export EVAL_DIR=/tmp/prompt-builder-eval`).
