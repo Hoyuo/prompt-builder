@@ -17,6 +17,8 @@ export EVAL_MODEL=claude-opus-4-6      # 평가할 모델. 꼭 지정해야 합�
 export EVAL_DIR=$PWD/evals/.work       # 작업 폴더. 생략하면 ./evals/.work (git이 무시합니다)
 ```
 
+작업 폴더의 상위 폴더에 `AGENTS.md`나 `CLAUDE.md`가 있으면(예: 홈 폴더에 둔 개인 지시 파일) 평가용 세션이 그 파일도 읽을 수 있습니다. "묻지 말고 진행하라" 같은 지시가 섞이면 스킬이 되묻는 행동이 달라져 결과가 흐려집니다. 그런 파일이 있으면 `EVAL_DIR`을 그 바깥으로 지정하세요(예: `export EVAL_DIR=/tmp/prompt-builder-eval`).
+
 ## 폴더
 
 | 폴더 | 내용 |
@@ -25,6 +27,7 @@ export EVAL_DIR=$PWD/evals/.work       # 작업 폴더. 생략하면 ./evals/.wo
 | `truths/` | 속사정 표. 요청마다 사용자가 실제로 겪는 일과, 물으면 하는 답을 결과를 보기 전에 적어 둔 것 |
 | `replies/` | 2턴에서 사용자 역할로 보내는 답 (`shop/`, `todo/`, `exec/`). `round1/`은 앞선 시험에서 쓴 답 |
 | `results/RESULTS.md` | 2차 평가 결과 요약 |
+| `results/RESULTS-2026-12-01.md` | 수정 뒤 확인 평가(따로 떼어 둔 8건) 결과 |
 
 ## 도구
 
@@ -76,7 +79,8 @@ python3 evals/scripts/eval_show.py 2 e1 e2 h1
 python3 evals/scripts/eval_metrics.py "$EVAL_DIR/out" e1 e2 h1
 
 # 5. 채점 자료 만들기. 이 파일과 truths/의 속사정 표만 별도 검토자에게 줍니다
-python3 evals/scripts/collect_for_grading.py "$EVAL_DIR/grading.md" "$EVAL_DIR:e1,e2,h1"
+#    (zsh는 "$EVAL_DIR:e1"의 :e를 변수 수식어로 읽으므로 중괄호를 꼭 씁니다)
+python3 evals/scripts/collect_for_grading.py "${EVAL_DIR}/grading.md" "${EVAL_DIR}:e1,e2,h1"
 ```
 
 처음 보는 저장소는 1단계에서 `make_todo_fixtures.py`와 `replies/todo/`를 씁니다. 답이 여러 턴이면 `eval_turn.sh 3 …`처럼 이어 갑니다.
